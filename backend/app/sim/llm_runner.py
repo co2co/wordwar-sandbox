@@ -7,7 +7,7 @@ import time
 from typing import Any, Callable, Iterator
 
 from ..cognitive.persona_memory import append_shared_memory, append_turn_memory
-from ..llm.client import LLMCallError, chat_completion
+from ..llm.client import LLMCallError, chat_completion, chat_completion_stream
 from ..llm.config_store import load_store, resolve_entity_config
 from ..lore.assembler import assemble_chronicler_messages, assemble_monarch_messages
 from .engine import POLICY_CN, SEASON_CN, SimulationSession
@@ -349,6 +349,26 @@ def iter_llm_quarter_events(
             }
             decision_cards.append(card)
             yield card
+
+            # Immediately stream readable live battle/diplomacy report lines into the left feed
+            for d in card["diplomacy"]:
+                yield {
+                    "type": "live_report",
+                    "text": f"[实时] {n.name}向{d['target_name']}{d['action_cn']}！",
+                    "major": True,
+                }
+            for a in card["attacks"]:
+                yield {
+                    "type": "live_report",
+                    "text": f"[实时] {n.name}从{a['from_name']}调动 {a['troops']:,} 兵{'渡海' if a['is_naval'] else ''}扑向{a['target_name']}！",
+                    "major": True,
+                }
+            if not card["diplomacy"] and not card["attacks"]:
+                yield {
+                    "type": "live_report",
+                    "text": f"[实时] {n.name}本季选择「{card['policy_cn']}」：{card['edict']}",
+                    "major": False,
+                }
         else:
             err_msg = last_err or "未知失败"
             failures.append({"nation_id": n.id, "nation_name": n.name, "error": err_msg})
@@ -393,6 +413,9 @@ def iter_llm_quarter_events(
         if ev.major:
             append_shared_memory(sess.sim_id, f"[{season_label}] {ev.text}", runtime_dir=runtime_dir)
 
+    # Immediately notify frontend that battles & borders are settled (before chronicler starts writing!)
+    yield {"type": "quarter_settled", "turn": new_snap.turn}
+
     chronicle_text = ""
     chronicle_meta: dict[str, Any] = {}
     if include_chronicler:
@@ -401,7 +424,7 @@ def iter_llm_quarter_events(
         t_c = time.perf_counter()
         facts_lines = [ev.text for ev in new_snap.events]
         if not facts_lines:
-            facts_lines = [f"{n.name}行{POLICY_CN[n.last_policy]}，诸侯暂未大举交兵。" for n in new_snap.nations if n.is_alive]
+            facts_lines = [f"{n.name}本季选择{POLICY_CN[n.last_policy]}，各方暂未爆发大规模交战。" for n in new_snap.nations if n.is_alive]
         c_msgs, c_ctx = assemble_chronicler_messages(
             year=new_snap.year,
             season_cn=SEASON_CN[new_snap.season],
@@ -411,8 +434,17 @@ def iter_llm_quarter_events(
             entities_dir=entities_dir,
         )
         try:
-            c_out, c_call_meta = llm_fn(c_msgs, entity_id="chronicler", store=active_store)
-            chronicle_text = c_out.strip()
+            if llm_fn is chat_completion:
+                chunks: list[str] = []
+                c_call_meta: dict[str, Any] = dict(c_planned)
+                for delta, meta_chunk in chat_completion_stream(c_msgs, entity_id="chronicler", store=active_store):
+                    chunks.append(delta)
+                    c_call_meta = meta_chunk
+                    yield {"type": "chronicler_delta", "delta": delta}
+                chronicle_text = "".join(chunks).strip()
+            else:
+                c_out, c_call_meta = llm_fn(c_msgs, entity_id="chronicler", store=active_store)
+                chronicle_text = c_out.strip()
             if chronicle_text:
                 sess.chronicles[new_snap.turn] = chronicle_text
             chronicle_meta = {**c_call_meta, "writer_voice": c_ctx["writer_voice"]}

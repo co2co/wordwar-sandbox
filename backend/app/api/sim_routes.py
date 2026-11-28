@@ -104,7 +104,7 @@ def step_simulation_llm_stream(sim_id: str, req: LLMStepRequest) -> StreamingRes
             scenario_id=req.scenario_id,
             include_chronicler=req.include_chronicler,
         ):
-            if ev.get("type") == "quarter_complete":
+            if ev.get("type") in ("quarter_settled", "quarter_complete"):
                 ev = {**ev, "summary": _to_summary(sess).model_dump()}
             yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
 

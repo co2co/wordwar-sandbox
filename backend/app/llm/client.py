@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import json
 import threading
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import urlparse
 
 import httpx
@@ -121,6 +122,59 @@ def chat_completion(
         text = _do_request()
 
     return text, meta
+
+
+def chat_completion_stream(
+    messages: list[dict[str, str]],
+    entity_id: str | None = None,
+    store: dict[str, Any] | None = None,
+    frequency_penalty: float | None = None,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Stream text deltas from an OpenAI-compatible endpoint with local proxy bypass & serial lock."""
+    active_store = store if store is not None else load_store()
+    effective, meta = resolve_entity_config(active_store, entity_id=entity_id)
+    base_url = effective["base_url"].rstrip("/")
+    url = f"{base_url}/chat/completions"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {effective.get('api_key', 'sk-no-key-required')}",
+    }
+    payload = _build_payload(effective, messages, frequency_penalty=frequency_penalty)
+    payload["stream"] = True
+    timeout = float(effective.get("timeout", 90.0))
+    local = is_local_base_url(base_url)
+
+    def _stream_iter() -> Iterator[tuple[str, dict[str, Any]]]:
+        with httpx.Client(timeout=timeout, trust_env=not local) as client:
+            with client.stream("POST", url, headers=headers, json=payload) as resp:
+                if resp.status_code >= 400:
+                    raise LLMCallError(entity_id, meta["profile"], f"HTTP {resp.status_code}")
+                for raw_line in resp.iter_lines():
+                    if not raw_line:
+                        continue
+                    line = raw_line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = (choices[0].get("delta") or {}).get("content")
+                        if delta:
+                            yield str(delta), meta
+                    except Exception:
+                        continue
+
+    if local:
+        lock = _get_endpoint_lock(base_url)
+        with lock:
+            yield from _stream_iter()
+    else:
+        yield from _stream_iter()
 
 
 def fetch_models(base_url: str, api_key: str, timeout: float = 15.0) -> list[str]:

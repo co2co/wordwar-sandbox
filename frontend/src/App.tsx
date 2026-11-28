@@ -85,6 +85,7 @@ export const App: React.FC = () => {
   const [latestChronicle, setLatestChronicle] = useState<string>('');
   const [llmFailures, setLlmFailures] = useState<{ nation_name: string; error: string }[]>([]);
   const [decisionCards, setDecisionCards] = useState<MonarchDecisionCard[]>([]);
+  const [liveReports, setLiveReports] = useState<{ text: string; major: boolean }[]>([]);
   const [thinkingActor, setThinkingActor] = useState<{ label: string; profile: string; model: string } | null>(null);
 
   const simRef = useRef<SimulationSummary | null>(null);
@@ -171,6 +172,8 @@ export const App: React.FC = () => {
     setError(null);
     setLlmFailures([]);
     setDecisionCards([]);
+    setLiveReports([]);
+    setLatestChronicle('');
     setThinkingActor({ label: '正在等待各国国主做决定...', profile: '', model: '' });
 
     try {
@@ -200,8 +203,20 @@ export const App: React.FC = () => {
             setThinkingActor({ label: `${ev.nation_name} 正在思考决策`, profile: ev.profile, model: ev.model });
           } else if (ev.type === 'nation_done' || ev.type === 'nation_error') {
             setDecisionCards((prev) => [...prev, ev as MonarchDecisionCard]);
+          } else if (ev.type === 'live_report') {
+            setLiveReports((prev) => [...prev, { text: ev.text, major: Boolean(ev.major) }]);
+          } else if (ev.type === 'quarter_settled') {
+            // Immediately refresh map borders, battle arrows, and final settled battle reports!
+            if (ev.summary) {
+              setSim(ev.summary);
+              setViewedSnap(ev.summary.latest);
+              setLiveReports([]);
+            }
           } else if (ev.type === 'chronicler_start') {
             setThinkingActor({ label: '史官正在撰写本季编年史', profile: ev.profile, model: ev.model });
+            setLatestChronicle('');
+          } else if (ev.type === 'chronicler_delta') {
+            setLatestChronicle((prev) => prev + (ev.delta || ''));
           } else if (ev.type === 'chronicler_done') {
             if (ev.chronicle) setLatestChronicle(ev.chronicle);
           } else if (ev.type === 'quarter_complete') {
@@ -532,7 +547,40 @@ export const App: React.FC = () => {
               {error && <div className="error-msg">{error}</div>}
             </section>
 
-            {/* Latest Chronicler Entry (when LLM mode has run) */}
+            {/* Current Quarter Events / Live Streaming Battle Reports (TOP) */}
+            {viewedSnap && (
+              <section className="card">
+                <div className="card-title">
+                  <span>
+                    {liveReports.length > 0
+                      ? '本季实时战报（推演中）'
+                      : `第 ${viewedSnap.year} 年 ${SEASON_CN[viewedSnap.season]} · 战报大事`}
+                  </span>
+                  <span className="muted-tag">
+                    {liveReports.length > 0 ? `${liveReports.length} 条动态` : `交战 ${viewedSnap.battles.length} 场`}
+                  </span>
+                </div>
+                <div className="event-list">
+                  {liveReports.length > 0 ? (
+                    liveReports.map((ev, idx) => (
+                      <div key={idx} className={`event-item ${ev.major ? 'major' : ''}`}>
+                        {ev.text}
+                      </div>
+                    ))
+                  ) : viewedSnap.events.length === 0 ? (
+                    <div className="event-empty">本季各国整军备战，暂未爆发重大变故。</div>
+                  ) : (
+                    viewedSnap.events.map((ev, idx) => (
+                      <div key={idx} className={`event-item ${ev.major ? 'major' : ''}`}>
+                        {ev.text}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* Latest Chronicler Entry (BELOW Battle Reports, streams token-by-token!) */}
             {latestChronicle && (
               <section className="card">
                 <div className="card-title">《沧澜编年史》</div>
@@ -548,29 +596,6 @@ export const App: React.FC = () => {
                     {f.nation_name}：{f.error}
                   </div>
                 ))}
-              </section>
-            )}
-
-            {/* Current Quarter Events / Chronicle */}
-            {viewedSnap && (
-              <section className="card">
-                <div className="card-title">
-                  <span>
-                    第 {viewedSnap.year} 年 {SEASON_CN[viewedSnap.season]} · 战报大事
-                  </span>
-                  <span className="muted-tag">交战 {viewedSnap.battles.length} 场</span>
-                </div>
-                <div className="event-list">
-                  {viewedSnap.events.length === 0 ? (
-                    <div className="event-empty">本季诸侯整军备战，暂未爆发重大变故。</div>
-                  ) : (
-                    viewedSnap.events.map((ev, idx) => (
-                      <div key={idx} className={`event-item ${ev.major ? 'major' : ''}`}>
-                        {ev.text}
-                      </div>
-                    ))
-                  )}
-                </div>
               </section>
             )}
 
