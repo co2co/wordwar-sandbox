@@ -171,7 +171,7 @@ export const App: React.FC = () => {
     setError(null);
     setLlmFailures([]);
     setDecisionCards([]);
-    setThinkingActor({ label: '正在召集各国国主议政...', profile: '', model: '' });
+    setThinkingActor({ label: '正在等待各国国主做决定...', profile: '', model: '' });
 
     try {
       const resp = await fetch(`/api/sim/${curr.sim_id}/step-llm-stream`, {
@@ -197,7 +197,7 @@ export const App: React.FC = () => {
           if (!line) continue;
           const ev = JSON.parse(line.slice(6));
           if (ev.type === 'nation_start') {
-            setThinkingActor({ label: `${ev.nation_name} 正在御前决策`, profile: ev.profile, model: ev.model });
+            setThinkingActor({ label: `${ev.nation_name} 正在思考决策`, profile: ev.profile, model: ev.model });
           } else if (ev.type === 'nation_done' || ev.type === 'nation_error') {
             setDecisionCards((prev) => [...prev, ev as MonarchDecisionCard]);
           } else if (ev.type === 'chronicler_start') {

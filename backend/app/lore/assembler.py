@@ -72,10 +72,11 @@ def assemble_monarch_messages(
         sys_sections.append(f"## 世界与公共背景\n{world_text}")
 
     sys_sections.append(
-        "## 季度国政推演铁律\n"
-        "你正担任沧澜域一国之主。每季度根据国情简报与合法候选闭集下达唯一一次结构化决策。\n"
-        "- 合法性由规则引擎裁定：只能从候选闭集中选择存在的郡县 ID、国家 ID 与国策枚举，绝不捏造不存在的地点或兵力。\n"
-        "- 世界设定为补充约束，不改变机制合法性与输出 JSON 格式要求。"
+        "## 季度决策基本规则\n"
+        "你是一个国家的最高领导人，每季度根据国情简报和合法候选列表下达一次结构化决策。\n"
+        "- 合法性由规则引擎检查：只能从候选列表里选择真实存在的地盘 ID、国家 ID 和政策选项，不能编造不存在的地名或兵力。\n"
+        "- 世界设定是补充约束，不改变输出 JSON 格式要求。\n"
+        "- 语言硬要求：所有文字字段（edict、secret_note、memory）必须使用自然直白的现代大白话，严禁使用文言文、半文言或四字古风套话！"
     )
 
     before_lore = _render_lore_block("世界设定", scan["before"])
@@ -130,9 +131,9 @@ def assemble_monarch_messages(
         "- recruit_ratio 为 0.0 到 0.5 的小数。\n"
         "- diplomacy 可为空数组；每项 {\"action\":\"declare_war|propose_alliance|propose_peace|demand_vassal\",\"target_nation_id\":\"...\"}。\n"
         "- attacks 可为空数组（最多 2 路）；每项 {\"from_province_id\":\"...\",\"target_province_id\":\"...\",\"troops\":整数,\"is_naval\":布尔}，必须来自合法候选。\n"
-        "- edict 必填，30 字以内的本季公开表态/命令，请用自然直白的现代白话文（不要写文言文），同时体现本国性格。\n"
-        "- secret_note 可选，给某一国的私密密信 {\"to\":\"nation_id\",\"text\":\"...\"} 或 null，用直白现代白话文书写。\n"
-        "- memory 必填，用 1 句大白话主观记下本季最值得记入本国账本的盘算、忌惮或恩怨（供下季回忆）。\n"
+        "- edict 必填，30 字以内的本季公开表态，必须用大白话直接说清楚打算干什么（例：「先把国内动荡压下去，同时找东澜结盟防着大渊」），严禁文言文！\n"
+        "- secret_note 可选，给某一国的私密密信 {\"to\":\"nation_id\",\"text\":\"...\"} 或 null，必须用现代大白话直白沟通，严禁文言文！\n"
+        "- memory 必填，用 1 句现代大白话记下本季最核心的盘算、提防对象或恩怨（供下季回忆），严禁文言文！\n"
         "只输出一行严格 JSON，不要代码块、不要解释：\n"
         "{\"policy\":\"farm\",\"recruit_ratio\":0.25,\"diplomacy\":[],\"attacks\":[],\"edict\":\"...\",\"secret_note\":null,\"memory\":\"...\"}"
     )

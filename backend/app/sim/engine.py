@@ -29,12 +29,12 @@ SEASON_CN: dict[SeasonType, str] = {
     "winter": "冬季",
 }
 POLICY_CN: dict[PolicyType, str] = {
-    "farm": "劝农屯田",
-    "tax": "整顿税赋",
-    "pacify": "抚民维稳",
-    "recruit": "征兵备战",
-    "fortify": "修筑关防",
-    "trade": "通商海贸",
+    "farm": "种田发展",
+    "tax": "加税增收",
+    "pacify": "安抚维稳",
+    "recruit": "征兵扩军",
+    "fortify": "加固防线",
+    "trade": "港口贸易",
 }
 
 TERRAIN_DEF_BONUS = {
@@ -89,7 +89,7 @@ class SimulationSession:
                 label_pos=list(n.label_pos),
                 is_alive=True,
                 last_policy="farm",
-                last_edict="初定疆土，百废待兴。",
+                last_edict="刚开局，先稳住地盘观察周边动静。",
             )
             for n in map_graph.nations
         ]
@@ -117,7 +117,7 @@ class SimulationSession:
                         year=1,
                         season="spring",
                         kind="policy",
-                        text=f"沧澜纪元元年春，天下 {len(init_nations)} 国并立于{map_graph.sea_name}畔，群雄逐鹿启幕。",
+                        text=f"第 1 年春季，{len(init_nations)} 个国家在{map_graph.sea_name}两岸正式开局，大战拉开帷幕。",
                         major=True,
                     )
                 ],
@@ -171,22 +171,22 @@ class SimulationSession:
             pd.unrest = max(0, pd.unrest - 12)
             if owner:
                 owner.food += 600
-            desc = f"【天命·丰年】{ps.name}风调雨顺，岁获大稔，民心大安。"
+            desc = f"【天命·丰年】{ps.name}迎来大丰收，粮仓暴涨，地方非常稳定。"
         elif kind == "drought_famine":
             pd.development = max(15, pd.development - 5)
             pd.unrest = min(95, pd.unrest + 18)
             if owner:
                 owner.food = max(0, owner.food - 500)
-            desc = f"【天命·大旱】{ps.name}赤地千里，颗粒无收，饥民载道。"
+            desc = f"【天命·大旱】{ps.name}遭遇严重大旱，粮食大幅减产，百姓怨声载道。"
         elif kind == "plague":
             pd.garrison = max(200, int(pd.garrison * 0.78))
             pd.unrest = min(95, pd.unrest + 16)
-            desc = f"【天命·灾疫】{ps.name}瘟疫肆虐，军民折损，四境震恐。"
+            desc = f"【天命·灾疫】{ps.name}爆发严重瘟疫，驻军和百姓损失惨重，人心惶惶。"
         elif kind == "bandits":
             pd.control = max(20, pd.control - 18)
             pd.unrest = min(95, pd.unrest + 20)
             pd.garrison = max(200, int(pd.garrison * 0.85))
-            desc = f"【天命·流寇】{ps.name}盗匪蜂起，官道阻绝，中央控制力大减。"
+            desc = f"【天命·流寇】{ps.name}冒出大批流寇四处劫掠，中央控制力大幅下滑。"
         else:
             raise ValueError(f"不支持的天命类型：{kind}")
 
@@ -427,12 +427,12 @@ class SimulationSession:
             used_from.add(t["from"])
             used_to.add(t["target"])
 
-        edict = f"本季行「{POLICY_CN[policy]}」之策"
+        edict = f"本季执行「{POLICY_CN[policy]}」"
         if attacks:
             tname = self.prov_static[attacks[0].target_province_id].name
-            edict += f"，遣兵{'渡海' if attacks[0].is_naval else ''}进取{tname}。"
+            edict += f"，派兵{'渡海' if attacks[0].is_naval else ''}进攻{tname}。"
         else:
-            edict += "，固守疆土以待天时。"
+            edict += "，先守住现有地盘看情况。"
 
         return NationOrder(
             nation_id=nation.id,
@@ -498,7 +498,7 @@ class SimulationSession:
                     diplo[tid][nid] = "war"
                     events.append(SimEvent(
                         turn=next_turn, year=next_year, season=next_season, kind="war",
-                        text=f"{n.name}向{t_nat.name}正式宣战，边境烽烟骤起！",
+                        text=f"{n.name}正式向{t_nat.name}宣战，双方开打！",
                         nation_ids=[nid, tid], major=True,
                     ))
                 elif da.action == "propose_peace" and curr_rel == "war":
@@ -508,7 +508,7 @@ class SimulationSession:
                     self.truces[pair] = next_turn + 4
                     events.append(SimEvent(
                         turn=next_turn, year=next_year, season=next_season, kind="peace",
-                        text=f"{n.name}与{t_nat.name}遣使议和，约定休战一年。",
+                        text=f"{n.name}和{t_nat.name}谈妥停战，休战一年。",
                         nation_ids=[nid, tid], major=True,
                     ))
                 elif da.action == "propose_alliance" and curr_rel == "neutral":
@@ -518,7 +518,7 @@ class SimulationSession:
                         diplo[tid][nid] = "allied"
                         events.append(SimEvent(
                             turn=next_turn, year=next_year, season=next_season, kind="alliance",
-                            text=f"{n.name}与{t_nat.name}歃血结盟，共谋天下。",
+                            text=f"{n.name}和{t_nat.name}正式结盟，准备联手行动。",
                             nation_ids=[nid, tid], major=True,
                         ))
 
@@ -607,7 +607,7 @@ class SimulationSession:
                 rp.unrest = max(0, rp.unrest - 5)
                 events.append(SimEvent(
                     turn=next_turn, year=next_year, season=next_season, kind="disaster",
-                    text=f"{rps.name}秋收大稔，粮仓丰盈，民心安定。",
+                    text=f"{rps.name}秋季大丰收，粮食充裕，地方更安定了。",
                     nation_ids=[rp.owner_id] if rp.owner_id else [], major=False,
                 ))
             else:
@@ -615,7 +615,7 @@ class SimulationSession:
                 rp.garrison = max(200, int(rp.garrison * 0.88))
                 events.append(SimEvent(
                     turn=next_turn, year=next_year, season=next_season, kind="disaster",
-                    text=f"{rps.name}突发灾疫，百姓流离，地方动荡加剧。",
+                    text=f"{rps.name}突发灾疫，兵员受损，地方动荡升高。",
                     nation_ids=[rp.owner_id] if rp.owner_id else [], major=False,
                 ))
 
@@ -666,7 +666,7 @@ class SimulationSession:
                     dst_p.is_capital = False
                     events.append(SimEvent(
                         turn=next_turn, year=next_year, season=next_season, kind="capture",
-                        text=f"{attacker.name}大军{'渡海' if atk.is_naval else ''}攻克{dst_static.name}（原属{old_owner_name}）！",
+                        text=f"{attacker.name}派兵{'渡海' if atk.is_naval else ''}拿下了{dst_static.name}（原属{old_owner_name}）！",
                         nation_ids=[x for x in [nid, def_id] if x],
                         major=(def_id is not None),
                     ))
@@ -702,7 +702,7 @@ class SimulationSession:
                     n.manpower = 0
                     events.append(SimEvent(
                         turn=next_turn, year=next_year, season=next_season, kind="elimination",
-                        text=f"国祚倾覆！{n.name}丧失全部疆土，正式覆灭。",
+                        text=f"灭国！{n.name}丢光了所有地盘，正式出局。",
                         nation_ids=[n.id], major=True,
                     ))
                 continue
