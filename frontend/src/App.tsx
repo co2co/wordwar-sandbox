@@ -673,7 +673,7 @@ export const App: React.FC = () => {
                 </div>
                 <div className="event-list">
                   {liveReports.length > 0 ? (
-                    liveReports.map((ev, idx) => (
+                    [...liveReports].reverse().map((ev, idx) => (
                       <div key={idx} className={`event-item ${ev.major ? 'major' : ''}`}>
                         {ev.text}
                       </div>
@@ -681,7 +681,7 @@ export const App: React.FC = () => {
                   ) : viewedSnap.events.length === 0 ? (
                     <div className="event-empty">本季各国整军备战，暂未爆发重大变故。</div>
                   ) : (
-                    viewedSnap.events.map((ev, idx) => (
+                    [...viewedSnap.events].reverse().map((ev, idx) => (
                       <div key={idx} className={`event-item ${ev.major ? 'major' : ''}`}>
                         {ev.text}
                       </div>
@@ -894,7 +894,7 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {decisionCards.map((c, idx) => (
+            {[...decisionCards].reverse().map((c, idx) => (
               <div key={`${c.nation_id}-${idx}`} className={`decision-card ${c.type === 'nation_error' ? 'err' : ''}`}>
                 <div className="decision-head">
                   <span className="swatch-sm" style={{ backgroundColor: c.color }}>{c.short_name}</span>
