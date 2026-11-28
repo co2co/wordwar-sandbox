@@ -41,6 +41,25 @@ const TIER_CN: Record<string, string> = {
   weak: '弱国',
 };
 
+interface MonarchDecisionCard {
+  type: 'nation_done' | 'nation_error';
+  nation_id: string;
+  nation_name: string;
+  short_name: string;
+  color: string;
+  profile: string;
+  model: string;
+  inherited?: boolean;
+  elapsed_s: number;
+  policy_cn?: string;
+  edict?: string;
+  attacks?: { from_name: string; target_name: string; troops: number; is_naval: boolean }[];
+  diplomacy?: { action_cn: string; target_name: string }[];
+  secret_note?: { to_name: string; text: string } | null;
+  memory?: string;
+  error?: string;
+}
+
 export const App: React.FC = () => {
   const [sim, setSim] = useState<SimulationSummary | null>(null);
   const [viewedSnap, setViewedSnap] = useState<TurnSnapshot | null>(null);
@@ -56,6 +75,7 @@ export const App: React.FC = () => {
   const [showRoutes, setShowRoutes] = useState(false);
   const [showBattles, setShowBattles] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [selectedProvId, setSelectedProvId] = useState<string | null>(null);
   const [govOpen, setGovOpen] = useState(false);
   const [govTab, setGovTab] = useState<GovTab>('profiles');
@@ -64,6 +84,8 @@ export const App: React.FC = () => {
   const [resolvedModels, setResolvedModels] = useState<Record<string, { profile: string; model: string; inherited: boolean }>>({});
   const [latestChronicle, setLatestChronicle] = useState<string>('');
   const [llmFailures, setLlmFailures] = useState<{ nation_name: string; error: string }[]>([]);
+  const [decisionCards, setDecisionCards] = useState<MonarchDecisionCard[]>([]);
+  const [thinkingActor, setThinkingActor] = useState<{ label: string; profile: string; model: string } | null>(null);
 
   const simRef = useRef<SimulationSummary | null>(null);
   simRef.current = sim;
@@ -84,6 +106,10 @@ export const App: React.FC = () => {
       setViewedSnap(data.latest);
       setSeedInput(String(data.seed));
       setSelectedProvId(null);
+      setDecisionCards([]);
+      setLatestChronicle('');
+      setLlmFailures([]);
+      setThinkingActor(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : '初始化沙盘失败');
     } finally {
@@ -141,27 +167,58 @@ export const App: React.FC = () => {
     if (!curr || stepping) return;
     setAutoPlay(false);
     setStepping(true);
+    setRightPanelOpen(true);
     setError(null);
     setLlmFailures([]);
+    setDecisionCards([]);
+    setThinkingActor({ label: '正在召集各国国主议政...', profile: '', model: '' });
+
     try {
-      const resp = await fetch(`/api/sim/${curr.sim_id}/step-llm`, {
+      const resp = await fetch(`/api/sim/${curr.sim_id}/step-llm-stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ include_chronicler: true }),
       });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const payload = await resp.json();
-      setSim(payload.summary);
-      setViewedSnap(payload.summary.latest);
-      if (payload.llm_report?.chronicle) {
-        setLatestChronicle(payload.llm_report.chronicle);
-      }
-      if (Array.isArray(payload.llm_report?.failures)) {
-        setLlmFailures(payload.llm_report.failures);
+      if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const chunks = buffer.split('\n\n');
+        buffer = chunks.pop() ?? '';
+
+        for (const chunk of chunks) {
+          const line = chunk.split('\n').find((ln) => ln.startsWith('data: '));
+          if (!line) continue;
+          const ev = JSON.parse(line.slice(6));
+          if (ev.type === 'nation_start') {
+            setThinkingActor({ label: `${ev.nation_name} 正在御前决策`, profile: ev.profile, model: ev.model });
+          } else if (ev.type === 'nation_done' || ev.type === 'nation_error') {
+            setDecisionCards((prev) => [...prev, ev as MonarchDecisionCard]);
+          } else if (ev.type === 'chronicler_start') {
+            setThinkingActor({ label: '史官正在撰写本季编年史', profile: ev.profile, model: ev.model });
+          } else if (ev.type === 'chronicler_done') {
+            if (ev.chronicle) setLatestChronicle(ev.chronicle);
+          } else if (ev.type === 'quarter_complete') {
+            if (ev.summary) {
+              setSim(ev.summary);
+              setViewedSnap(ev.summary.latest);
+            }
+            if (Array.isArray(ev.llm_report?.failures)) {
+              setLlmFailures(ev.llm_report.failures);
+            }
+          }
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'LLM 季度推演失败');
     } finally {
+      setThinkingActor(null);
       setStepping(false);
     }
   }, [stepping]);
@@ -175,10 +232,18 @@ export const App: React.FC = () => {
       return;
     }
     try {
-      const resp = await fetch(`/api/sim/${curr.sim_id}/turn/${turn}`);
+      const [resp, decResp] = await Promise.all([
+        fetch(`/api/sim/${curr.sim_id}/turn/${turn}`),
+        fetch(`/api/sim/${curr.sim_id}/decisions/${turn}`),
+      ]);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const snap: TurnSnapshot = await resp.json();
       setViewedSnap(snap);
+      if (decResp.ok) {
+        const decData = await decResp.json();
+        setDecisionCards(decData.decisions || []);
+        setLatestChronicle(decData.chronicle || '');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '读取历史快照失败');
     }
@@ -325,6 +390,7 @@ export const App: React.FC = () => {
           showRoutes={showRoutes}
           selectedProvinceId={selectedProvId}
           leftInset={sidebarOpen ? 326 : 20}
+          rightInset={rightPanelOpen ? 344 : 20}
           battles={showBattles ? viewedSnap?.battles : []}
           onSelectProvince={(p) => setSelectedProvId(p ? p.id : null)}
         />
@@ -646,6 +712,108 @@ export const App: React.FC = () => {
                 })}
               </div>
             </section>
+          </div>
+        )}
+      </aside>
+
+      {/* Right Collapsible Live Monarch Decision Feed */}
+      <aside className={`right-panel ${rightPanelOpen ? 'open' : 'collapsed'}`}>
+        <div className="sidebar-header">
+          <div>
+            <h2>国主决策实况</h2>
+            <p className="subtitle">
+              {thinkingActor
+                ? `[推演中] ${thinkingActor.label}`
+                : decisionCards.length > 0
+                  ? `第 ${viewedSnap?.year ?? 1} 年${viewedSnap ? SEASON_CN[viewedSnap.season] : ''} · 共 ${decisionCards.length} 国决断`
+                  : '点击底栏「LLM 推演 1 季」实时观战'}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setRightPanelOpen((v) => !v)}
+            title={rightPanelOpen ? '收起决策流' : '展开决策流'}
+          >
+            {rightPanelOpen ? '»' : '«'}
+          </button>
+        </div>
+
+        {rightPanelOpen && (
+          <div className="sidebar-body">
+            {thinkingActor && (
+              <div className="thinking-banner">
+                <strong>[思考中] {thinkingActor.label}</strong>
+                {thinkingActor.model && (
+                  <div className="muted-tag">
+                    {thinkingActor.profile} · {thinkingActor.model}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {decisionCards.length === 0 && !thinkingActor && (
+              <div className="decision-empty">
+                本季暂无 LLM 决策记录。点击底栏「LLM 推演 1 季」后，各国国主的诏书、出兵、外交、私密密信与内心账本将在此逐国实时流式输出，方便直观对比各模型的战略水准。
+              </div>
+            )}
+
+            {decisionCards.map((c, idx) => (
+              <div key={`${c.nation_id}-${idx}`} className={`decision-card ${c.type === 'nation_error' ? 'err' : ''}`}>
+                <div className="decision-head">
+                  <span className="swatch-sm" style={{ backgroundColor: c.color }}>{c.short_name}</span>
+                  <strong>{c.nation_name}</strong>
+                  <span className="model-chip" title={`${c.profile} · ${c.model}`}>
+                    {c.profile} · {c.model}
+                  </span>
+                  <span className="elapsed-chip">{c.elapsed_s}s</span>
+                </div>
+
+                {c.type === 'nation_error' ? (
+                  <div className="error-msg">[调用失败] {c.error}</div>
+                ) : (
+                  <div className="decision-content">
+                    <div className="dec-line">
+                      <span className="dec-tag">国策</span>
+                      <strong>{c.policy_cn}</strong>
+                    </div>
+                    {c.edict && (
+                      <div className="dec-edict">「{c.edict}」</div>
+                    )}
+                    {c.attacks && c.attacks.length > 0 && (
+                      <div className="dec-line">
+                        <span className="dec-tag tag-war">用兵</span>
+                        <span>
+                          {c.attacks.map((a, i) => (
+                            <span key={i}>
+                              {i > 0 ? '；' : ''}
+                              {a.from_name} → {a.is_naval ? '[渡海]' : ''}{a.target_name} ({a.troops.toLocaleString()}兵)
+                            </span>
+                          ))}
+                        </span>
+                      </div>
+                    )}
+                    {c.diplomacy && c.diplomacy.length > 0 && (
+                      <div className="dec-line">
+                        <span className="dec-tag tag-dip">外交</span>
+                        <span>
+                          {c.diplomacy.map((d, i) => `${i > 0 ? '；' : ''}${d.action_cn} ${d.target_name}`).join('')}
+                        </span>
+                      </div>
+                    )}
+                    {c.secret_note && (
+                      <div className="dec-line dec-secret">
+                        <span className="dec-tag tag-sec">密信</span>
+                        <span>致 {c.secret_note.to_name}：{c.secret_note.text}</span>
+                      </div>
+                    )}
+                    {c.memory && (
+                      <div className="dec-mem">内心账本：{c.memory}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
         )}
       </aside>

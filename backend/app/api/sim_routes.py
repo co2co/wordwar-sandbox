@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ..cognitive.persona_memory import append_shared_memory
 from ..sim.engine import REGISTRY, SEASON_CN
-from ..sim.llm_runner import run_llm_quarter
+from ..sim.llm_runner import iter_llm_quarter_events, run_llm_quarter
 from ..sim.schemas import (
     SimulationCreateRequest,
     SimulationForkRequest,
@@ -87,6 +89,41 @@ def step_simulation_llm(sim_id: str, req: LLMStepRequest) -> dict:
     return {
         "summary": _to_summary(sess).model_dump(),
         "llm_report": llm_report,
+    }
+
+
+@router.post("/{sim_id}/step-llm-stream")
+def step_simulation_llm_stream(sim_id: str, req: LLMStepRequest) -> StreamingResponse:
+    sess = REGISTRY.get(sim_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Simulation not found")
+
+    def event_stream():
+        for ev in iter_llm_quarter_events(
+            sess,
+            scenario_id=req.scenario_id,
+            include_chronicler=req.include_chronicler,
+        ):
+            if ev.get("type") == "quarter_complete":
+                ev = {**ev, "summary": _to_summary(sess).model_dump()}
+            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/{sim_id}/decisions/{turn}")
+def get_turn_decisions(sim_id: str, turn: int) -> dict:
+    sess = REGISTRY.get(sim_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Simulation not found")
+    return {
+        "turn": turn,
+        "decisions": sess.decision_logs.get(turn, []),
+        "chronicle": sess.chronicles.get(turn, ""),
     }
 
 

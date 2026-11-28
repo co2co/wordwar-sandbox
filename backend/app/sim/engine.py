@@ -101,6 +101,7 @@ class SimulationSession:
 
         self.truces: dict[tuple[str, str], int] = {}
         self.chronicles: dict[int, str] = {}
+        self.decision_logs: dict[int, list[dict]] = {}
         self.history: list[TurnSnapshot] = [
             TurnSnapshot(
                 turn=0,
@@ -152,6 +153,7 @@ class SimulationSession:
         new_sess = SimulationSession(self.map)
         new_sess.history = [snap.model_copy(deep=True) for snap in self.history[: turn + 1]]
         new_sess.chronicles = {t: txt for t, txt in self.chronicles.items() if t <= turn}
+        new_sess.decision_logs = {t: list(logs) for t, logs in self.decision_logs.items() if t <= turn}
         new_sess.truces = {}
         return new_sess
 

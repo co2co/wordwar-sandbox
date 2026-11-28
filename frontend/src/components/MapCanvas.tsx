@@ -9,6 +9,7 @@ interface MapCanvasProps {
   showRoutes: boolean;
   selectedProvinceId: string | null;
   leftInset: number;
+  rightInset: number;
   battles?: BattleRecord[];
   onSelectProvince: (prov: Province | null) => void;
 }
@@ -20,6 +21,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   showRoutes,
   selectedProvinceId,
   leftInset,
+  rightInset,
   battles,
   onSelectProvince,
 }) => {
@@ -45,14 +47,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const padLeft = leftInset;
     const padTop = 58;
     const padBottom = 56;
-    const padRight = 18;
+    const padRight = rightInset;
     const availW = Math.max(200, rect.width - padLeft - padRight);
     const availH = Math.max(200, rect.height - padTop - padBottom);
     const scale = Math.min(availW / map.width, availH / map.height) * 0.98;
     const x = padLeft + (availW - map.width * scale) / 2;
     const y = padTop + (availH - map.height * scale) / 2;
     setTransform({ x, y, scale });
-  }, [map.width, map.height, leftInset]);
+  }, [map.width, map.height, leftInset, rightInset]);
 
   useEffect(() => {
     fitToViewport();
@@ -185,7 +187,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       }}
     >
       <canvas ref={canvasRef} className="map-canvas" />
-      <div className="zoom-controls">
+      <div className="zoom-controls" style={{ right: rightInset > 40 ? rightInset + 8 : 16 }}>
         <button type="button" onClick={() => adjustZoom(1.22)} title="放大">+</button>
         <button type="button" onClick={() => adjustZoom(0.82)} title="缩小">-</button>
         <button type="button" onClick={fitToViewport} title="重置视角">复</button>

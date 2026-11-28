@@ -3,14 +3,23 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-from typing import Any, Callable
+import time
+from typing import Any, Callable, Iterator
 
 from ..cognitive.persona_memory import append_shared_memory, append_turn_memory
 from ..llm.client import LLMCallError, chat_completion
-from ..llm.config_store import load_store
+from ..llm.config_store import load_store, resolve_entity_config
 from ..lore.assembler import assemble_chronicler_messages, assemble_monarch_messages
 from .engine import POLICY_CN, SEASON_CN, SimulationSession
 from .schemas import AttackOrder, DiplomaticAction, NationOrder, PolicyType
+
+DIPLO_CN = {
+    "declare_war": "宣战",
+    "propose_alliance": "提议结盟",
+    "propose_peace": "遣使议和",
+    "demand_vassal": "索求称臣",
+    "break_alliance": "撕毁盟约",
+}
 
 VALID_POLICIES: set[str] = set(POLICY_CN.keys())
 VALID_DIPLO_ACTIONS: set[str] = {
@@ -202,7 +211,7 @@ def _build_nation_brief(sess: SimulationSession, nation_id: str) -> str:
     )
 
 
-def run_llm_quarter(
+def iter_llm_quarter_events(
     sess: SimulationSession,
     scenario_id: str = "default",
     include_chronicler: bool = True,
@@ -211,31 +220,42 @@ def run_llm_quarter(
     entities_dir: Path | None = None,
     runtime_dir: Path | None = None,
     lore_path: Path | None = None,
-) -> dict[str, Any]:
+) -> Iterator[dict[str, Any]]:
     """
-    Execute one full LLM-driven quarter:
-    - Strictly resolves each nation's LLM config inside the loop
-    - Enforces private inbox isolation (secret_notes never enter public memory or third parties)
-    - Callsite A (monarch_decision): frequency_penalty=0, NO Writer Voice, 1 retry with retry_hint, no fabrication
-    - Callsite B (chronicler): Writer Voice injected, consumes settled public facts only
+    Generator yielding real-time events as each nation monarch and chronicler completes.
+    Used by both SSE streaming endpoint and synchronous run_llm_quarter().
     """
     active_store = store if store is not None else load_store()
     snap_before = sess.latest
     recent_public = [ev.text for s in sess.history[-4:] for ev in s.events]
+    nation_name_map = {n.id: n.name for n in snap_before.nations}
 
-    # Retrieve & clear private inbox stored on session (if any)
     inbox: dict[str, list[str]] = getattr(sess, "_private_inbox", {})
     next_inbox: dict[str, list[str]] = {}
 
     orders_override: dict[str, NationOrder] = {}
     nation_metas: dict[str, dict[str, Any]] = {}
     failures: list[dict[str, str]] = []
+    decision_cards: list[dict[str, Any]] = []
     sent_secrets_count = 0
 
     for n in snap_before.nations:
         if not n.is_alive:
             continue
         entity_route_id = f"nation:{scenario_id}:{n.id}"
+        _, planned_meta = resolve_entity_config(active_store, entity_route_id)
+        yield {
+            "type": "nation_start",
+            "nation_id": n.id,
+            "nation_name": n.name,
+            "short_name": n.short_name,
+            "color": n.color,
+            "profile": planned_meta["profile"],
+            "model": planned_meta["model"],
+            "inherited": planned_meta["inherited"],
+        }
+
+        t_n = time.perf_counter()
         cands = sess.build_candidates(snap_before, n.id)
         brief = _build_nation_brief(sess, n.id)
         cands_json = json.dumps(cands, ensure_ascii=False)
@@ -282,15 +302,56 @@ def run_llm_quarter(
                 break
             last_err = parse_err
 
+        elapsed_s = round(time.perf_counter() - t_n, 1)
+
         if parsed_order is not None:
             orders_override[n.id] = parsed_order
             nation_metas[n.id] = last_meta
             if secret_note:
                 next_inbox.setdefault(secret_note["to"], []).append(f"来自{n.name}的密信：{secret_note['text']}")
                 sent_secrets_count += 1
+
+            card = {
+                "type": "nation_done",
+                "nation_id": n.id,
+                "nation_name": n.name,
+                "short_name": n.short_name,
+                "color": n.color,
+                "profile": last_meta.get("profile", planned_meta["profile"]),
+                "model": last_meta.get("model", planned_meta["model"]),
+                "inherited": last_meta.get("inherited", planned_meta["inherited"]),
+                "elapsed_s": elapsed_s,
+                "policy": parsed_order.policy,
+                "policy_cn": POLICY_CN.get(parsed_order.policy, parsed_order.policy),
+                "edict": parsed_order.edict,
+                "attacks": [
+                    {
+                        "from_name": sess.prov_static[a.from_province_id].name,
+                        "target_name": sess.prov_static[a.target_province_id].name,
+                        "troops": a.troops,
+                        "is_naval": a.is_naval,
+                    }
+                    for a in parsed_order.attacks
+                ],
+                "diplomacy": [
+                    {
+                        "action_cn": DIPLO_CN.get(d.action, d.action),
+                        "target_name": nation_name_map.get(d.target_nation_id, d.target_nation_id),
+                    }
+                    for d in parsed_order.diplomacy
+                ],
+                "secret_note": (
+                    {"to_name": nation_name_map.get(secret_note["to"], secret_note["to"]), "text": secret_note["text"]}
+                    if secret_note
+                    else None
+                ),
+                "memory": parsed_order.memory,
+            }
+            decision_cards.append(card)
+            yield card
         else:
-            # Spec redline: DO NOT fabricate fake edicts/attacks on failure; hold peacefully and report failure
-            failures.append({"nation_id": n.id, "nation_name": n.name, "error": last_err or "未知失败"})
+            err_msg = last_err or "未知失败"
+            failures.append({"nation_id": n.id, "nation_name": n.name, "error": err_msg})
             orders_override[n.id] = NationOrder(
                 nation_id=n.id,
                 policy="pacify",
@@ -299,15 +360,26 @@ def run_llm_quarter(
                 attacks=[],
                 edict="",
             )
+            err_card = {
+                "type": "nation_error",
+                "nation_id": n.id,
+                "nation_name": n.name,
+                "short_name": n.short_name,
+                "color": n.color,
+                "profile": planned_meta["profile"],
+                "model": planned_meta["model"],
+                "elapsed_s": elapsed_s,
+                "error": err_msg,
+            }
+            decision_cards.append(err_card)
+            yield err_card
 
-    # Save private inbox for next turn (strictly isolated per recipient)
     setattr(sess, "_private_inbox", next_inbox)
 
-    # Step deterministic engine with LLM orders
     new_snap = sess.step_one_quarter(orders_override=orders_override)
+    sess.decision_logs[new_snap.turn] = decision_cards
     season_label = f"第{new_snap.year}年{SEASON_CN[new_snap.season]}"
 
-    # Track 1 synchronous memory bookkeeping + public shared memory
     for n in new_snap.nations:
         if not n.is_alive:
             continue
@@ -321,10 +393,12 @@ def run_llm_quarter(
         if ev.major:
             append_shared_memory(sess.sim_id, f"[{season_label}] {ev.text}", runtime_dir=runtime_dir)
 
-    # Callsite B: Optional Chronicler narrative (Writer Voice injected)
     chronicle_text = ""
     chronicle_meta: dict[str, Any] = {}
     if include_chronicler:
+        _, c_planned = resolve_entity_config(active_store, "chronicler")
+        yield {"type": "chronicler_start", "profile": c_planned["profile"], "model": c_planned["model"]}
+        t_c = time.perf_counter()
         facts_lines = [ev.text for ev in new_snap.events]
         if not facts_lines:
             facts_lines = [f"{n.name}行{POLICY_CN[n.last_policy]}，诸侯暂未大举交兵。" for n in new_snap.nations if n.is_alive]
@@ -342,16 +416,53 @@ def run_llm_quarter(
             if chronicle_text:
                 sess.chronicles[new_snap.turn] = chronicle_text
             chronicle_meta = {**c_call_meta, "writer_voice": c_ctx["writer_voice"]}
+            yield {
+                "type": "chronicler_done",
+                "chronicle": chronicle_text,
+                "writer_voice": c_ctx["writer_voice"],
+                "profile": c_call_meta.get("profile", c_planned["profile"]),
+                "model": c_call_meta.get("model", c_planned["model"]),
+                "elapsed_s": round(time.perf_counter() - t_c, 1),
+            }
         except Exception as exc:
             failures.append({"nation_id": "chronicler", "nation_name": "史官", "error": str(exc)})
 
-    return {
+    report = {
         "turn": new_snap.turn,
         "year": new_snap.year,
         "season": new_snap.season,
         "nation_metas": nation_metas,
         "failures": failures,
+        "decisions": decision_cards,
         "secret_notes_delivered": sent_secrets_count,
         "chronicle": chronicle_text,
         "chronicle_meta": chronicle_meta,
     }
+    yield {"type": "quarter_complete", "llm_report": report}
+
+
+def run_llm_quarter(
+    sess: SimulationSession,
+    scenario_id: str = "default",
+    include_chronicler: bool = True,
+    llm_fn: LLMCallable = chat_completion,
+    store: dict[str, Any] | None = None,
+    entities_dir: Path | None = None,
+    runtime_dir: Path | None = None,
+    lore_path: Path | None = None,
+) -> dict[str, Any]:
+    """Synchronous wrapper around iter_llm_quarter_events returning the final report."""
+    final_report: dict[str, Any] = {}
+    for ev in iter_llm_quarter_events(
+        sess,
+        scenario_id=scenario_id,
+        include_chronicler=include_chronicler,
+        llm_fn=llm_fn,
+        store=store,
+        entities_dir=entities_dir,
+        runtime_dir=runtime_dir,
+        lore_path=lore_path,
+    ):
+        if ev.get("type") == "quarter_complete":
+            final_report = ev["llm_report"]
+    return final_report
