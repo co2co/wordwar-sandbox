@@ -501,12 +501,21 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
                   const res = cfg.resolved[ent.id];
                   const isFocused = focusEntityId === ent.id;
                   const isRuleMode = !b.same_llm && b.profile === '__rule__';
+                  const targetProfObj = isRuleMode
+                    ? null
+                    : cfg.profiles[b.same_llm ? cfg.main_profile : b.profile];
+                  const effTempHint = targetProfObj ? `Temp(档案 ${targetProfObj.temperature})` : '规则模式';
+                  const effThinkHint = targetProfObj ? `Think(档案:${targetProfObj.think})` : '规则模式';
                   return (
                     <div key={ent.id} className={`entity-card ${isFocused ? 'focused' : ''}`}>
                       <div className="entity-card-head">
                         <strong>{ent.label}</strong>
                         <span className="muted-tag">
-                          {res ? `${res.inherited ? '继承主 LLM' : res.profile === '【规则】' ? '内置规则托管' : '独立档案'}：${res.profile} · ${res.model}` : ent.id}
+                          {res
+                            ? res.profile === '【规则】'
+                              ? '内置规则托管（免 LLM）'
+                              : `${res.inherited ? '继承主 LLM' : '独立档案'}：${res.profile} · ${res.model} · T=${res.temperature} · think:${res.think}`
+                            : ent.id}
                         </span>
                       </div>
                       <div className="entity-card-controls">
@@ -531,7 +540,7 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
                         <input
                           type="number"
                           step="0.05"
-                          placeholder="Temp(继承)"
+                          placeholder={effTempHint}
                           disabled={isRuleMode}
                           value={b.temperature ?? ''}
                           onChange={(e) => setDraftBindings({ ...draftBindings, [ent.id]: { ...b, temperature: e.target.value === '' ? null : Number(e.target.value) } })}
@@ -541,7 +550,7 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
                           value={b.think ?? ''}
                           onChange={(e) => setDraftBindings({ ...draftBindings, [ent.id]: { ...b, think: e.target.value || null } })}
                         >
-                          <option value="">Think(继承)</option>
+                          <option value="">{effThinkHint}</option>
                           <option value="off">think: off</option>
                           <option value="on">think: on</option>
                           <option value="auto">think: auto</option>
