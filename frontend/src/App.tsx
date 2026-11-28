@@ -77,7 +77,8 @@ export const App: React.FC = () => {
   const [viewedSnap, setViewedSnap] = useState<TurnSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [stepping, setStepping] = useState(false);
-  const [autoPlay, setAutoPlay] = useState(false);
+  const [autoRunning, setAutoRunning] = useState(false);
+  const [winnerBanner, setWinnerBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [seedInput, setSeedInput] = useState('');
@@ -104,9 +105,25 @@ export const App: React.FC = () => {
 
   const simRef = useRef<SimulationSummary | null>(null);
   simRef.current = sim;
+  const autoRunRef = useRef(false);
+  autoRunRef.current = autoRunning;
+
+  const checkHegemony = useCallback((summary: SimulationSummary): string | null => {
+    const alive = summary.latest.nations.filter((n) => n.is_alive !== false && n.province_count > 0);
+    if (alive.length === 1) {
+      return `【天下称霸】${alive[0].name}统一全部存续势力，称霸沧澜域！（第 ${summary.latest.year} 年${SEASON_CN[summary.latest.season]}）`;
+    }
+    const totalLand = summary.map.provinces.filter((p) => p.kind === 'land').length;
+    const dominant = alive.find((n) => totalLand > 0 && n.province_count / totalLand >= 0.75);
+    if (dominant) {
+      return `【天下称霸】${dominant.name}占据全图 ${dominant.province_count}/${totalLand} 郡（超 75%），提前确立霸权！（第 ${summary.latest.year} 年${SEASON_CN[summary.latest.season]}）`;
+    }
+    return null;
+  }, []);
 
   const createNewSim = useCallback(async (seed?: number, count = nationCount) => {
-    setAutoPlay(false);
+    setAutoRunning(false);
+    setWinnerBanner(null);
     setLoading(true);
     setError(null);
     try {
@@ -144,7 +161,8 @@ export const App: React.FC = () => {
   }, []);
 
   const loadSaveById = useCallback(async (simId: string) => {
-    setAutoPlay(false);
+    setAutoRunning(false);
+    setWinnerBanner(null);
     setLoading(true);
     setError(null);
     try {
@@ -223,33 +241,9 @@ export const App: React.FC = () => {
     void loadRouting();
   }, []);
 
-  const stepSim = useCallback(async (steps = 1) => {
+  const stepSimLLM = useCallback(async (): Promise<SimulationSummary | null> => {
     const curr = simRef.current;
-    if (!curr || stepping) return;
-    setStepping(true);
-    setError(null);
-    try {
-      const resp = await fetch(`/api/sim/${curr.sim_id}/step`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ steps }),
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data: SimulationSummary = await resp.json();
-      setSim(data);
-      setViewedSnap(data.latest);
-    } catch (err) {
-      setAutoPlay(false);
-      setError(err instanceof Error ? err.message : '季度推演失败');
-    } finally {
-      setStepping(false);
-    }
-  }, [stepping]);
-
-  const stepSimLLM = useCallback(async () => {
-    const curr = simRef.current;
-    if (!curr || stepping) return;
-    setAutoPlay(false);
+    if (!curr || stepping) return null;
     setStepping(true);
     setRightPanelOpen(true);
     setError(null);
@@ -259,6 +253,7 @@ export const App: React.FC = () => {
     setLatestChronicle('');
     setThinkingActor({ label: '正在等待各国国主做决定...', profile: '', model: '' });
 
+    let finalSummary: SimulationSummary | null = null;
     try {
       const resp = await fetch(`/api/sim/${curr.sim_id}/step-llm-stream`, {
         method: 'POST',
@@ -289,7 +284,6 @@ export const App: React.FC = () => {
           } else if (ev.type === 'live_report') {
             setLiveReports((prev) => [...prev, { text: ev.text, major: Boolean(ev.major) }]);
           } else if (ev.type === 'quarter_settled') {
-            // Immediately refresh map borders, battle arrows, and final settled battle reports!
             if (ev.summary) {
               setSim(ev.summary);
               setViewedSnap(ev.summary.latest);
@@ -304,6 +298,7 @@ export const App: React.FC = () => {
             if (ev.chronicle) setLatestChronicle(ev.chronicle);
           } else if (ev.type === 'quarter_complete') {
             if (ev.summary) {
+              finalSummary = ev.summary;
               setSim(ev.summary);
               setViewedSnap(ev.summary.latest);
             }
@@ -314,17 +309,44 @@ export const App: React.FC = () => {
         }
       }
     } catch (err) {
+      setAutoRunning(false);
       setError(err instanceof Error ? err.message : 'LLM 季度推演失败');
     } finally {
       setThinkingActor(null);
       setStepping(false);
     }
-  }, [stepping]);
+
+    if (finalSummary) {
+      const winMsg = checkHegemony(finalSummary);
+      if (winMsg) {
+        setWinnerBanner(winMsg);
+        setAutoRunning(false);
+      }
+    }
+    return finalSummary;
+  }, [stepping, checkHegemony]);
+
+  // Continuous auto-simulation loop: runs next quarter right after previous finishes & auto-saves, until paused or hegemony reached
+  useEffect(() => {
+    if (!autoRunning || stepping || loading || !sim) return;
+    const winMsg = checkHegemony(sim);
+    if (winMsg) {
+      setWinnerBanner(winMsg);
+      setAutoRunning(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (autoRunRef.current) {
+        void stepSimLLM();
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [autoRunning, stepping, loading, sim, stepSimLLM, checkHegemony]);
 
   const jumpToTurn = useCallback(async (turn: number) => {
     const curr = simRef.current;
     if (!curr) return;
-    setAutoPlay(false);
+    setAutoRunning(false);
     if (turn === curr.latest.turn) {
       setViewedSnap(curr.latest);
       return;
@@ -350,7 +372,8 @@ export const App: React.FC = () => {
   const forkAtViewedTurn = useCallback(async () => {
     const curr = simRef.current;
     if (!curr || !viewedSnap) return;
-    setAutoPlay(false);
+    setAutoRunning(false);
+    setWinnerBanner(null);
     setStepping(true);
     try {
       const resp = await fetch(`/api/sim/${curr.sim_id}/fork`, {
@@ -409,15 +432,6 @@ export const App: React.FC = () => {
       setError(err instanceof Error ? err.message : '导出编年史失败');
     }
   }, []);
-
-  // Auto-play loop (700ms per quarter)
-  useEffect(() => {
-    if (!autoPlay) return;
-    const timer = window.setInterval(() => {
-      void stepSim(1);
-    }, 700);
-    return () => window.clearInterval(timer);
-  }, [autoPlay, stepSim]);
 
   // Merge active snapshot dynamic data onto static map geometry
   const effectiveMap: MapGraph | null = useMemo(() => {
@@ -636,6 +650,13 @@ export const App: React.FC = () => {
               </button>
               {error && <div className="error-msg">{error}</div>}
             </section>
+
+            {winnerBanner && (
+              <section className="card" style={{ borderColor: '#b93b32', background: 'rgba(185, 59, 50, 0.10)' }}>
+                <div className="card-title" style={{ color: '#8b231b', marginBottom: 4 }}>天下大定</div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#6b1c15' }}>{winnerBanner}</div>
+              </section>
+            )}
 
             {/* Current Quarter Events / Live Streaming Battle Reports (TOP) */}
             {viewedSnap && (
@@ -938,34 +959,19 @@ export const App: React.FC = () => {
         <div className="timeline-controls">
           <button
             type="button"
-            className={`btn-play ${autoPlay ? 'playing' : ''}`}
+            className={`btn-play ${autoRunning ? 'playing' : ''}`}
             disabled={!sim || loading}
-            onClick={() => setAutoPlay((v) => !v)}
+            onClick={() => setAutoRunning((v) => !v)}
+            title="自动循环推进季度，每季自动存档，直到某一国称霸或您点击暂停"
           >
-            {autoPlay ? '暂停' : '播放'}
-          </button>
-          <button
-            type="button"
-            className="btn-step"
-            disabled={!sim || stepping || autoPlay}
-            onClick={() => void stepSim(1)}
-          >
-            +1 季
-          </button>
-          <button
-            type="button"
-            className="btn-step"
-            disabled={!sim || stepping || autoPlay}
-            onClick={() => void stepSim(4)}
-          >
-            +1 年
+            {autoRunning ? '暂停推演' : '自动推演'}
           </button>
           <button
             type="button"
             className="btn-llm"
-            disabled={!sim || stepping || autoPlay}
+            disabled={!sim || stepping || autoRunning}
             onClick={() => void stepSimLLM()}
-            title="由各国绑定的 LLM 国主与史官推演下一季度"
+            title="推进 1 个季度并自动存档"
           >
             {stepping ? '推演中...' : 'LLM 推演 1 季'}
           </button>
