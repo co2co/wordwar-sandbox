@@ -199,22 +199,26 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
   };
 
   const handleCreateProfile = async () => {
-    if (!newProfileName.trim()) return;
+    const cleanName = newProfileName.trim();
+    if (!cleanName) {
+      setStatusMsg('[提示] 请先在下方「另存为新档案名」输入框里填一个名字（例如 DeepSeek），再点「另存为新档案」。');
+      return;
+    }
     const r = await fetch('/api/config/profiles', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: newProfileName.trim(), config: profForm, set_main: newProfileSetMain }),
+      body: JSON.stringify({ name: cleanName, config: profForm, set_main: newProfileSetMain }),
     });
     const d = await r.json();
     if (r.ok) {
-      setStatusMsg(`已另存为新档案「${newProfileName.trim()}」`);
-      const created = newProfileName.trim();
-      selectedProfileRef.current = created;
-      setSelectedProfile(created);
+      setStatusMsg(`[已保存] 已新建档案「${cleanName}」（模型：${profForm.model}），现在可在「2. 实体 LLM 分配」里选用了`);
+      selectedProfileRef.current = cleanName;
+      setSelectedProfile(cleanName);
       setNewProfileName('');
-      void loadConfig(created);
+      setAvailableModels([]);
+      void loadConfig(cleanName);
     } else {
-      setStatusMsg(`创建失败：${d.detail || r.status}`);
+      setStatusMsg(`[失败] 创建失败：${d.detail || r.status}`);
     }
   };
 
@@ -267,7 +271,10 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
     const d = await r.json();
     if (d.ok && Array.isArray(d.models)) {
       setAvailableModels(d.models);
-      setStatusMsg(d.message);
+      if (d.models.length > 0 && !d.models.includes(profForm.model)) {
+        setProfForm((prev) => ({ ...prev, model: d.models[0] }));
+      }
+      setStatusMsg(`${d.message}，已自动同步模型名，可直接选择并保存`);
     } else {
       setStatusMsg(d.message || '拉取模型失败');
     }
@@ -417,6 +424,7 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
                     const name = e.target.value;
                     selectedProfileRef.current = name;
                     setSelectedProfile(name);
+                    setAvailableModels([]);
                     if (cfg.profiles[name]) setProfForm(cfg.profiles[name]);
                   }}
                 >
@@ -467,12 +475,17 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
               </div>
 
               <div className="row-bar divider-top">
-                <input placeholder="另存为新档案名" value={newProfileName} onChange={(e) => setNewProfileName(e.target.value)} />
+                <input
+                  placeholder="必填：输入新档案名（如 DeepSeek）"
+                  style={{ minWidth: 210 }}
+                  value={newProfileName}
+                  onChange={(e) => setNewProfileName(e.target.value)}
+                />
                 <label className="inline-check">
                   <input type="checkbox" checked={newProfileSetMain} onChange={(e) => setNewProfileSetMain(e.target.checked)} />
                   存后设为主 LLM
                 </label>
-                <button type="button" className="btn-secondary" onClick={handleCreateProfile}>另存为新档案</button>
+                <button type="button" className="btn-primary" onClick={handleCreateProfile}>另存为新档案</button>
               </div>
             </div>
           )}
