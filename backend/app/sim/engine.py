@@ -608,7 +608,7 @@ class SimulationSession:
                     continue
                 t_nat = nation_map[tid]
                 curr_rel = diplo[nid].get(tid, "neutral")
-                if da.action == "declare_war" and curr_rel in ("neutral", "allied"):
+                if da.action == "declare_war" and curr_rel in ("neutral", "allied", "vassal", "overlord"):
                     diplo[nid][tid] = "war"
                     diplo[tid][nid] = "war"
                     events.append(SimEvent(
@@ -616,25 +616,80 @@ class SimulationSession:
                         text=f"{n.name}正式向{t_nat.name}宣战，双方开打！",
                         nation_ids=[nid, tid], major=True,
                     ))
-                elif da.action == "propose_peace" and curr_rel == "war":
-                    diplo[nid][tid] = "truce"
-                    diplo[tid][nid] = "truce"
-                    pair = (nid, tid) if nid < tid else (tid, nid)
-                    self.truces[pair] = next_turn + 4
+                elif da.action == "break_alliance" and curr_rel == "allied":
+                    diplo[nid][tid] = "neutral"
+                    diplo[tid][nid] = "neutral"
                     events.append(SimEvent(
-                        turn=next_turn, year=next_year, season=next_season, kind="peace",
-                        text=f"{n.name}和{t_nat.name}谈妥停战，休战一年。",
+                        turn=next_turn, year=next_year, season=next_season, kind="war",
+                        text=f"{n.name}单方面撕毁了与{t_nat.name}的盟约！",
                         nation_ids=[nid, tid], major=True,
                     ))
+                elif da.action == "propose_peace" and curr_rel == "war":
+                    t_wars = sum(1 for oid, r in diplo.get(tid, {}).items() if r == "war" and nation_map[oid].is_alive)
+                    accept_p = 0.55
+                    if t_wars >= 2:
+                        accept_p += 0.30
+                    if t_nat.unrest >= 35 or t_nat.manpower <= n.manpower:
+                        accept_p += 0.20
+                    if t_nat.manpower > n.manpower * 1.8 and t_wars == 1:
+                        accept_p -= 0.35
+                    if rng.random() < max(0.1, min(0.95, accept_p)):
+                        diplo[nid][tid] = "truce"
+                        diplo[tid][nid] = "truce"
+                        pair = (nid, tid) if nid < tid else (tid, nid)
+                        self.truces[pair] = next_turn + 4
+                        events.append(SimEvent(
+                            turn=next_turn, year=next_year, season=next_season, kind="peace",
+                            text=f"{n.name}和{t_nat.name}谈妥停战，休战一年。",
+                            nation_ids=[nid, tid], major=True,
+                        ))
+                    else:
+                        events.append(SimEvent(
+                            turn=next_turn, year=next_year, season=next_season, kind="peace",
+                            text=f"{t_nat.name}拒绝了{n.name}的停战议和，战事继续。",
+                            nation_ids=[nid, tid], major=False,
+                        ))
                 elif da.action == "propose_alliance" and curr_rel == "neutral":
-                    # Accept if mutual interests align
-                    if rng.random() < 0.65:
+                    n_enemies = {oid for oid, r in diplo.get(nid, {}).items() if r == "war" and nation_map[oid].is_alive}
+                    t_enemies = {oid for oid, r in diplo.get(tid, {}).items() if r == "war" and nation_map[oid].is_alive}
+                    accept_p = 0.45
+                    if n_enemies & t_enemies:
+                        accept_p += 0.35
+                    if t_enemies:
+                        accept_p += 0.15
+                    if n.province_count >= 8:
+                        accept_p -= 0.25
+                    if rng.random() < max(0.1, min(0.95, accept_p)):
                         diplo[nid][tid] = "allied"
                         diplo[tid][nid] = "allied"
                         events.append(SimEvent(
                             turn=next_turn, year=next_year, season=next_season, kind="alliance",
                             text=f"{n.name}和{t_nat.name}正式结盟，准备联手行动。",
                             nation_ids=[nid, tid], major=True,
+                        ))
+                    else:
+                        events.append(SimEvent(
+                            turn=next_turn, year=next_year, season=next_season, kind="alliance",
+                            text=f"{t_nat.name}权衡利弊后，拒绝了{n.name}的结盟提议。",
+                            nation_ids=[nid, tid], major=False,
+                        ))
+                elif da.action == "demand_vassal" and curr_rel in ("neutral", "war"):
+                    overwhelming = (n.manpower >= max(1, t_nat.manpower) * 1.8 and n.province_count > t_nat.province_count) or (
+                        t_nat.province_count <= 2 and n.manpower >= max(1, t_nat.manpower) * 1.5
+                    )
+                    if overwhelming:
+                        diplo[tid][nid] = "vassal"
+                        diplo[nid][tid] = "overlord"
+                        events.append(SimEvent(
+                            turn=next_turn, year=next_year, season=next_season, kind="vassal",
+                            text=f"{t_nat.name}迫于实力悬殊向{n.name}屈服称臣，此后每季上贡 15% 税收！",
+                            nation_ids=[nid, tid], major=True,
+                        ))
+                    else:
+                        events.append(SimEvent(
+                            turn=next_turn, year=next_year, season=next_season, kind="vassal",
+                            text=f"{t_nat.name}强硬拒绝了{n.name}的称臣要求！",
+                            nation_ids=[nid, tid], major=False,
                         ))
 
         # 3. Domestic Production, Season Yields, Control & Unrest, Recruitment
@@ -753,6 +808,15 @@ class SimulationSession:
 
             n.treasury = max(0, int(n.treasury + gold_in - upkeep_gold))
             n.food = max(0, int(n.food + food_in - upkeep_food))
+
+            # Vassal pays 15% gold income tribute to living overlord
+            overlord_id = next((oid for oid, r in diplo.get(n.id, {}).items() if r == "vassal" and nation_map[oid].is_alive), None)
+            if overlord_id and gold_in > 0:
+                tribute = int(gold_in * 0.15)
+                actual = min(tribute, n.treasury)
+                n.treasury -= actual
+                nation_map[overlord_id].treasury += actual
+
             n.gold_delta = n.treasury - prev_treasury
             n.food_delta = n.food - prev_food
 

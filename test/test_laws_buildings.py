@@ -65,3 +65,40 @@ def test_parser_validates_laws_and_buildings_against_closed_set():
     assert order.repeal_law is None  # Invalid repeal safely ignored
     assert order.build == "granary"
     assert BUILDINGS_CATALOG["granary"]["cost"] == 650
+
+
+def test_break_alliance_and_demand_vassal_tribute():
+    from backend.app.sim.schemas import DiplomaticAction
+
+    m = generate_map(seed=634566, nation_count=4)
+    sess = SimulationSession(m)
+    n_strong = sess.latest.nations[0].id
+    n_weak = sess.latest.nations[3].id
+
+    # Force alliance then break it
+    sess.latest.diplomacy[n_strong][n_weak] = "allied"
+    sess.latest.diplomacy[n_weak][n_strong] = "allied"
+    snap1 = sess.step_one_quarter(orders_override={
+        n_strong: NationOrder(
+            nation_id=n_strong,
+            policy="farm",
+            diplomacy=[DiplomaticAction(action="break_alliance", target_nation_id=n_weak)],
+        )
+    })
+    assert snap1.diplomacy[n_strong][n_weak] == "neutral"
+    assert any("撕毁" in ev.text for ev in snap1.events)
+
+    # Make n_strong overwhelmingly stronger and demand vassalage
+    sess.latest.nations[0].manpower = 30000
+    sess.latest.nations[3].manpower = 2000
+    sess.latest.nations[3].province_count = 1
+    snap2 = sess.step_one_quarter(orders_override={
+        n_strong: NationOrder(
+            nation_id=n_strong,
+            policy="farm",
+            diplomacy=[DiplomaticAction(action="demand_vassal", target_nation_id=n_weak)],
+        )
+    })
+    assert snap2.diplomacy[n_weak][n_strong] == "vassal"
+    assert snap2.diplomacy[n_strong][n_weak] == "overlord"
+    assert any("屈服称臣" in ev.text for ev in snap2.events)

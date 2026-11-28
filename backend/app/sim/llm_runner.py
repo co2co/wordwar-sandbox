@@ -198,7 +198,12 @@ def parse_monarch_order_json(
     return order, secret_note, None
 
 
-def _build_nation_brief(sess: SimulationSession, nation_id: str) -> str:
+def _build_nation_brief(
+    sess: SimulationSession,
+    nation_id: str,
+    store: dict[str, Any] | None = None,
+    scenario_id: str = "default",
+) -> str:
     snap = sess.latest
     nation = next(n for n in snap.nations if n.id == nation_id)
     nation_by_id = {n.id: n for n in snap.nations}
@@ -209,11 +214,16 @@ def _build_nation_brief(sess: SimulationSession, nation_id: str) -> str:
         f"{sess.prov_static[pid].name}({pid}, 地形:{sess.prov_static[pid].terrain}, 驻军:{snap.provinces[pid].garrison}, 控制:{snap.provinces[pid].control}%, 动荡:{snap.provinces[pid].unrest}%)"
         for pid in owned
     ]
-    diplo_lines = [
-        f"{nation_by_id[oid].name}({oid}): {rel}"
-        for oid, rel in diplo.items()
-        if oid in nation_by_id and nation_by_id[oid].is_alive
-    ]
+    diplo_lines: list[str] = []
+    for oid, rel in diplo.items():
+        if oid not in nation_by_id or not nation_by_id[oid].is_alive:
+            continue
+        rule_tag = ""
+        if store is not None:
+            _, o_meta = resolve_entity_config(store, f"nation:{scenario_id}:{oid}")
+            if o_meta.get("is_rule"):
+                rule_tag = "[规则托管，只认正式外交指令，不读密信]"
+        diplo_lines.append(f"{nation_by_id[oid].name}({oid}): {rel}{rule_tag}")
     laws_str = "、".join(LAWS_CATALOG[lid]["name"] for lid in nation.laws if lid in LAWS_CATALOG) or "暂无"
     blds_str = "、".join(BUILDINGS_CATALOG[bid]["name"] for bid in nation.buildings if bid in BUILDINGS_CATALOG) or "暂无"
     return (
@@ -323,7 +333,7 @@ def iter_llm_quarter_events(
 
         t_n = time.perf_counter()
         cands = sess.build_candidates(snap_before, n.id)
-        brief = _build_nation_brief(sess, n.id)
+        brief = _build_nation_brief(sess, n.id, store=active_store, scenario_id=scenario_id)
         cands_json = json.dumps(cands, ensure_ascii=False)
         priv_msgs = inbox.get(n.id, [])
 
