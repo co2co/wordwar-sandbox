@@ -414,6 +414,16 @@ export function renderParchmentMap(
       ctx.fill();
       ctx.stroke();
       ctx.restore();
+    } else {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3.0, 0, Math.PI * 2);
+      ctx.fillStyle = '#f2e8cc';
+      ctx.strokeStyle = '#5a4734';
+      ctx.lineWidth = 1.2;
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
   }
 
@@ -431,10 +441,9 @@ export function renderParchmentMap(
     ctx.fillStyle = 'rgba(46, 84, 102, 0.80)';
     ctx.fillText(spacedSea, seaLabelX, seaLabelY);
 
-    // Province labels (capitals + key cities, or all when zoomed in)
+    // Province labels (always visible for all land provinces when showLabels is on)
     for (const prov of map.provinces) {
       if (prov.kind !== 'land') continue;
-      if (!prov.is_capital && !prov.is_chokepoint && opts.zoom < 1.12) continue;
       const [cx, cy] = prov.center;
       const fontSize = prov.is_capital ? 14 : 11.5;
       ctx.font = `${prov.is_capital ? '700' : '500'} ${fontSize}px "Noto Serif SC", "Songti SC", serif`;
