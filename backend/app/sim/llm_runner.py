@@ -1,0 +1,357 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+from typing import Any, Callable
+
+from ..cognitive.persona_memory import append_shared_memory, append_turn_memory
+from ..llm.client import LLMCallError, chat_completion
+from ..llm.config_store import load_store
+from ..lore.assembler import assemble_chronicler_messages, assemble_monarch_messages
+from .engine import POLICY_CN, SEASON_CN, SimulationSession
+from .schemas import AttackOrder, DiplomaticAction, NationOrder, PolicyType
+
+VALID_POLICIES: set[str] = set(POLICY_CN.keys())
+VALID_DIPLO_ACTIONS: set[str] = {
+    "declare_war",
+    "propose_alliance",
+    "propose_peace",
+    "demand_vassal",
+    "break_alliance",
+}
+
+LLMCallable = Callable[..., tuple[str, dict[str, Any]]]
+
+
+def _extract_first_json_object(raw_text: str) -> dict[str, Any] | None:
+    """Tolerantly extract the first balanced JSON object from raw model output without throwing."""
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        return None
+    text = raw_text.strip()
+    # Strip markdown code fences if present
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+    if fence:
+        try:
+            obj = json.loads(fence.group(1))
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+
+    start = text.find("{")
+    if start == -1:
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    obj = json.loads(text[start : idx + 1])
+                    return obj if isinstance(obj, dict) else None
+                except Exception:
+                    return None
+    return None
+
+
+def _normalize_enum(raw: Any, valid_set: set[str]) -> str | None:
+    """Normalize separator-joined enum copies (e.g., 'farm/tax') to first valid whitelist item."""
+    if raw is None:
+        return None
+    s = str(raw).strip().lower()
+    if not s:
+        return None
+    if s in valid_set:
+        return s
+    for token in re.split(r"[/|、,\s]+", s):
+        tok = token.strip()
+        if tok in valid_set:
+            return tok
+    return None
+
+
+def parse_monarch_order_json(
+    raw_text: str,
+    nation_id: str,
+    candidates: dict[str, Any],
+) -> tuple[NationOrder | None, dict[str, str] | None, str | None]:
+    """
+    G7-compliant parser:
+    - Never throws uncaught exceptions
+    - Separates required fields (policy, edict) from optional fields
+    - Validates all IDs strictly against closed-set candidates
+    Returns: (NationOrder | None, secret_note | None, error_reason | None)
+    """
+    obj = _extract_first_json_object(raw_text)
+    if obj is None:
+        return None, None, "输出不是合法 JSON 对象"
+
+    policy_norm = _normalize_enum(obj.get("policy"), VALID_POLICIES)
+    if policy_norm is None:
+        return None, None, f"必填字段 policy 非法或缺失（收到: {obj.get('policy')!r}），必须是 {sorted(VALID_POLICIES)} 之一"
+
+    edict_raw = obj.get("edict")
+    if not isinstance(edict_raw, str) or not edict_raw.strip():
+        return None, None, "必填字段 edict 缺失或为空"
+    edict = edict_raw.strip()[:60]
+
+    # Optional: recruit_ratio
+    try:
+        recruit_ratio = float(obj.get("recruit_ratio", 0.25))
+        recruit_ratio = max(0.0, min(0.5, recruit_ratio))
+    except (TypeError, ValueError):
+        recruit_ratio = 0.25
+
+    # Optional: diplomacy (strictly validated against diplomatic_targets)
+    valid_diplo_ids = set(candidates.get("diplomatic_targets") or [])
+    diplomacy: list[DiplomaticAction] = []
+    if isinstance(obj.get("diplomacy"), list):
+        for item in obj["diplomacy"][:3]:
+            if not isinstance(item, dict):
+                continue
+            act = _normalize_enum(item.get("action"), VALID_DIPLO_ACTIONS)
+            tid = str(item.get("target_nation_id") or "").strip()
+            if act and tid in valid_diplo_ids:
+                diplomacy.append(DiplomaticAction(action=act, target_nation_id=tid))  # type: ignore[arg-type]
+
+    # Optional: attacks (strictly validated against closed-set land & naval target pairs)
+    land_pairs = {(t["from"], t["target"]) for t in (candidates.get("land_targets") or [])}
+    naval_pairs = {(t["from"], t["target"]) for t in (candidates.get("naval_targets") or [])}
+    attacks: list[AttackOrder] = []
+    if isinstance(obj.get("attacks"), list):
+        for item in obj["attacks"][:2]:
+            if not isinstance(item, dict):
+                continue
+            src = str(item.get("from_province_id") or "").strip()
+            dst = str(item.get("target_province_id") or "").strip()
+            if (src, dst) in land_pairs:
+                is_naval = False
+            elif (src, dst) in naval_pairs:
+                is_naval = True
+            else:
+                continue
+            try:
+                troops = max(100, int(item.get("troops", 800)))
+            except (TypeError, ValueError):
+                troops = 800
+            attacks.append(AttackOrder(from_province_id=src, target_province_id=dst, troops=troops, is_naval=is_naval))
+
+    # Optional: secret_note (must target a valid diplomatic nation)
+    secret_note: dict[str, str] | None = None
+    sn_raw = obj.get("secret_note")
+    if isinstance(sn_raw, dict):
+        to_id = str(sn_raw.get("to") or "").strip()
+        sn_text = str(sn_raw.get("text") or "").strip()[:120]
+        if to_id in valid_diplo_ids and sn_text:
+            secret_note = {"to": to_id, "text": sn_text}
+
+    # Optional: memory (fallback handled by caller if empty)
+    mem_raw = obj.get("memory")
+    memory_note = mem_raw.strip()[:160] if isinstance(mem_raw, str) else ""
+
+    order = NationOrder(
+        nation_id=nation_id,
+        policy=policy_norm,  # type: ignore[arg-type]
+        recruit_ratio=recruit_ratio,
+        diplomacy=diplomacy,
+        attacks=attacks,
+        edict=edict,
+        memory=memory_note,
+    )
+    return order, secret_note, None
+
+
+def _build_nation_brief(sess: SimulationSession, nation_id: str) -> str:
+    snap = sess.latest
+    nation = next(n for n in snap.nations if n.id == nation_id)
+    nation_by_id = {n.id: n for n in snap.nations}
+    diplo = snap.diplomacy.get(nation_id, {})
+
+    owned = [pid for pid, pd in snap.provinces.items() if pd.owner_id == nation_id]
+    prov_lines = [
+        f"{sess.prov_static[pid].name}({pid}, 地形:{sess.prov_static[pid].terrain}, 驻军:{snap.provinces[pid].garrison}, 控制:{snap.provinces[pid].control}%, 动荡:{snap.provinces[pid].unrest}%)"
+        for pid in owned
+    ]
+    diplo_lines = [
+        f"{nation_by_id[oid].name}({oid}): {rel}"
+        for oid, rel in diplo.items()
+        if oid in nation_by_id and nation_by_id[oid].is_alive
+    ]
+    return (
+        f"当前时间：第 {snap.year} 年 · {SEASON_CN[snap.season]}（第 {snap.turn} 季）\n"
+        f"本国：{nation.name}（{nation.archetype}）| 领土 {nation.province_count} 郡 | 总兵力 {nation.manpower} | "
+        f"国库 {nation.treasury} | 粮仓 {nation.food} | 平均控制力 {nation.control}% | 动荡度 {nation.unrest}%\n"
+        f"本国郡县：{'；'.join(prov_lines)}\n"
+        f"外交态势：{'；'.join(diplo_lines) or '暂无'}\n"
+    )
+
+
+def run_llm_quarter(
+    sess: SimulationSession,
+    scenario_id: str = "default",
+    include_chronicler: bool = True,
+    llm_fn: LLMCallable = chat_completion,
+    store: dict[str, Any] | None = None,
+    entities_dir: Path | None = None,
+    runtime_dir: Path | None = None,
+    lore_path: Path | None = None,
+) -> dict[str, Any]:
+    """
+    Execute one full LLM-driven quarter:
+    - Strictly resolves each nation's LLM config inside the loop
+    - Enforces private inbox isolation (secret_notes never enter public memory or third parties)
+    - Callsite A (monarch_decision): frequency_penalty=0, NO Writer Voice, 1 retry with retry_hint, no fabrication
+    - Callsite B (chronicler): Writer Voice injected, consumes settled public facts only
+    """
+    active_store = store if store is not None else load_store()
+    snap_before = sess.latest
+    recent_public = [ev.text for s in sess.history[-4:] for ev in s.events]
+
+    # Retrieve & clear private inbox stored on session (if any)
+    inbox: dict[str, list[str]] = getattr(sess, "_private_inbox", {})
+    next_inbox: dict[str, list[str]] = {}
+
+    orders_override: dict[str, NationOrder] = {}
+    nation_metas: dict[str, dict[str, Any]] = {}
+    failures: list[dict[str, str]] = []
+    sent_secrets_count = 0
+
+    for n in snap_before.nations:
+        if not n.is_alive:
+            continue
+        entity_route_id = f"nation:{scenario_id}:{n.id}"
+        cands = sess.build_candidates(snap_before, n.id)
+        brief = _build_nation_brief(sess, n.id)
+        cands_json = json.dumps(cands, ensure_ascii=False)
+        priv_msgs = inbox.get(n.id, [])
+
+        parsed_order: NationOrder | None = None
+        secret_note: dict[str, str] | None = None
+        last_err: str | None = None
+        last_meta: dict[str, Any] = {}
+
+        for attempt in range(2):
+            messages, ctx_meta = assemble_monarch_messages(
+                nation_id=n.id,
+                save_id=sess.sim_id,
+                brief_text=brief,
+                candidates_json=cands_json,
+                recent_public_logs=recent_public,
+                private_messages=priv_msgs,
+                retry_hint=last_err if attempt > 0 else None,
+                entities_dir=entities_dir,
+                runtime_dir=runtime_dir,
+                lore_path=lore_path,
+            )
+            try:
+                raw_out, call_meta = llm_fn(
+                    messages,
+                    entity_id=entity_route_id,
+                    store=active_store,
+                    frequency_penalty=0.0,
+                )
+                last_meta = {**call_meta, "memory_chars": ctx_meta["memory_chars"]}
+            except LLMCallError as exc:
+                last_err = str(exc)
+                break
+            except Exception as exc:
+                last_err = f"[{entity_route_id}] 调用异常: {exc}"
+                break
+
+            order, sn, parse_err = parse_monarch_order_json(raw_out, n.id, cands)
+            if order is not None:
+                parsed_order = order
+                secret_note = sn
+                last_err = None
+                break
+            last_err = parse_err
+
+        if parsed_order is not None:
+            orders_override[n.id] = parsed_order
+            nation_metas[n.id] = last_meta
+            if secret_note:
+                next_inbox.setdefault(secret_note["to"], []).append(f"来自{n.name}的密信：{secret_note['text']}")
+                sent_secrets_count += 1
+        else:
+            # Spec redline: DO NOT fabricate fake edicts/attacks on failure; hold peacefully and report failure
+            failures.append({"nation_id": n.id, "nation_name": n.name, "error": last_err or "未知失败"})
+            orders_override[n.id] = NationOrder(
+                nation_id=n.id,
+                policy="pacify",
+                recruit_ratio=0.0,
+                diplomacy=[],
+                attacks=[],
+                edict="",
+            )
+
+    # Save private inbox for next turn (strictly isolated per recipient)
+    setattr(sess, "_private_inbox", next_inbox)
+
+    # Step deterministic engine with LLM orders
+    new_snap = sess.step_one_quarter(orders_override=orders_override)
+    season_label = f"第{new_snap.year}年{SEASON_CN[new_snap.season]}"
+
+    # Track 1 synchronous memory bookkeeping + public shared memory
+    for n in new_snap.nations:
+        if not n.is_alive:
+            continue
+        ord_used = orders_override.get(n.id)
+        if ord_used:
+            note = ord_used.memory or (f"行{POLICY_CN[ord_used.policy]}，{ord_used.edict}" if ord_used.edict else "")
+            if note:
+                append_turn_memory(n.id, sess.sim_id, new_snap.turn, season_label, note, runtime_dir=runtime_dir)
+
+    for ev in new_snap.events:
+        if ev.major:
+            append_shared_memory(sess.sim_id, f"[{season_label}] {ev.text}", runtime_dir=runtime_dir)
+
+    # Callsite B: Optional Chronicler narrative (Writer Voice injected)
+    chronicle_text = ""
+    chronicle_meta: dict[str, Any] = {}
+    if include_chronicler:
+        facts_lines = [ev.text for ev in new_snap.events]
+        if not facts_lines:
+            facts_lines = [f"{n.name}行{POLICY_CN[n.last_policy]}，诸侯暂未大举交兵。" for n in new_snap.nations if n.is_alive]
+        c_msgs, c_ctx = assemble_chronicler_messages(
+            year=new_snap.year,
+            season_cn=SEASON_CN[new_snap.season],
+            facts_text="\n".join(f"- {ln}" for ln in facts_lines),
+            recent_public_logs=recent_public,
+            lore_path=lore_path,
+            entities_dir=entities_dir,
+        )
+        try:
+            c_out, c_call_meta = llm_fn(c_msgs, entity_id="chronicler", store=active_store)
+            chronicle_text = c_out.strip()
+            if chronicle_text:
+                sess.chronicles[new_snap.turn] = chronicle_text
+            chronicle_meta = {**c_call_meta, "writer_voice": c_ctx["writer_voice"]}
+        except Exception as exc:
+            failures.append({"nation_id": "chronicler", "nation_name": "史官", "error": str(exc)})
+
+    return {
+        "turn": new_snap.turn,
+        "year": new_snap.year,
+        "season": new_snap.season,
+        "nation_metas": nation_metas,
+        "failures": failures,
+        "secret_notes_delivered": sent_secrets_count,
+        "chronicle": chronicle_text,
+        "chronicle_meta": chronicle_meta,
+    }

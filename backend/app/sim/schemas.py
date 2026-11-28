@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+from typing import Literal
+from pydantic import BaseModel, Field
+
+from ..mapgen.schemas import MapGraph
+
+SeasonType = Literal["spring", "summer", "autumn", "winter"]
+PolicyType = Literal["farm", "tax", "pacify", "recruit", "fortify", "trade"]
+RelationStatus = Literal["neutral", "allied", "war", "truce", "vassal", "overlord"]
+DiploActionType = Literal["declare_war", "propose_alliance", "propose_peace", "demand_vassal", "break_alliance"]
+
+
+class DiplomaticAction(BaseModel):
+    action: DiploActionType
+    target_nation_id: str
+
+
+class AttackOrder(BaseModel):
+    from_province_id: str
+    target_province_id: str
+    troops: int = Field(ge=100)
+    is_naval: bool = False
+
+
+class NationOrder(BaseModel):
+    nation_id: str
+    policy: PolicyType = "farm"
+    recruit_ratio: float = Field(default=0.25, ge=0.0, le=0.6)
+    diplomacy: list[DiplomaticAction] = Field(default_factory=list)
+    attacks: list[AttackOrder] = Field(default_factory=list)
+    edict: str = ""
+    memory: str = ""
+
+
+class BattleRecord(BaseModel):
+    attacker_id: str
+    defender_id: str | None
+    from_province_id: str
+    target_province_id: str
+    target_name: str
+    from_pos: list[float]
+    to_pos: list[float]
+    attacker_troops: int
+    defender_troops: int
+    attacker_loss: int
+    defender_loss: int
+    captured: bool
+    is_naval: bool
+
+
+class SimEvent(BaseModel):
+    turn: int
+    year: int
+    season: SeasonType
+    kind: Literal["war", "peace", "alliance", "capture", "elimination", "disaster", "policy", "vassal"]
+    text: str
+    nation_ids: list[str] = Field(default_factory=list)
+    major: bool = False
+
+
+class NationSnapshot(BaseModel):
+    id: str
+    name: str
+    short_name: str
+    archetype: str
+    tier: Literal["strong", "medium", "weak"]
+    color: str
+    capital_province_id: str
+    treasury: int
+    food: int
+    manpower: int
+    control: int
+    unrest: int
+    province_count: int
+    label_pos: list[float]
+    is_alive: bool = True
+    last_policy: PolicyType = "farm"
+    last_edict: str = ""
+
+
+class ProvinceDynamic(BaseModel):
+    owner_id: str | None
+    is_capital: bool
+    development: int
+    control: int
+    unrest: int
+    garrison: int
+
+
+class TurnSnapshot(BaseModel):
+    turn: int
+    year: int
+    season: SeasonType
+    provinces: dict[str, ProvinceDynamic]
+    nations: list[NationSnapshot]
+    diplomacy: dict[str, dict[str, RelationStatus]]
+    battles: list[BattleRecord] = Field(default_factory=list)
+    events: list[SimEvent] = Field(default_factory=list)
+    has_major_event: bool = False
+
+
+class SimulationCreateRequest(BaseModel):
+    seed: int | None = None
+    nation_count: int = Field(default=7, ge=4, le=8)
+
+
+class SimulationStepRequest(BaseModel):
+    steps: int = Field(default=1, ge=1, le=40)
+
+
+class SimulationForkRequest(BaseModel):
+    turn: int = Field(ge=0)
+
+
+class SimulationSummary(BaseModel):
+    sim_id: str
+    seed: int
+    current_turn: int
+    total_turns: int
+    map: MapGraph
+    latest: TurnSnapshot
+    timeline_markers: list[dict]

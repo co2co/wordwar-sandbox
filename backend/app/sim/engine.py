@@ -1,0 +1,757 @@
+from __future__ import annotations
+
+from collections import deque
+import math
+import uuid
+import numpy as np
+
+from ..mapgen.generator import generate_map
+from ..mapgen.schemas import MapGraph, Province
+from .schemas import (
+    AttackOrder,
+    BattleRecord,
+    DiplomaticAction,
+    NationOrder,
+    NationSnapshot,
+    PolicyType,
+    ProvinceDynamic,
+    RelationStatus,
+    SeasonType,
+    SimEvent,
+    TurnSnapshot,
+)
+
+SEASONS: list[SeasonType] = ["spring", "summer", "autumn", "winter"]
+SEASON_CN: dict[SeasonType, str] = {
+    "spring": "春季",
+    "summer": "夏季",
+    "autumn": "秋季",
+    "winter": "冬季",
+}
+POLICY_CN: dict[PolicyType, str] = {
+    "farm": "劝农屯田",
+    "tax": "整顿税赋",
+    "pacify": "抚民维稳",
+    "recruit": "征兵备战",
+    "fortify": "修筑关防",
+    "trade": "通商海贸",
+}
+
+TERRAIN_DEF_BONUS = {
+    "plains": 1.00,
+    "hills": 1.22,
+    "mountain": 1.48,
+    "forest": 1.20,
+    "marsh": 1.24,
+    "island": 1.28,
+    "sea": 1.00,
+}
+
+
+class SimulationSession:
+    """In-memory deterministic quarterly grand strategy simulation with full snapshot history & branching."""
+
+    def __init__(self, map_graph: MapGraph, sim_id: str | None = None):
+        self.sim_id = sim_id or uuid.uuid4().hex[:10]
+        self.map = map_graph
+        self.prov_static: dict[str, Province] = {p.id: p for p in map_graph.provinces}
+        self.land_ids: list[str] = [p.id for p in map_graph.provinces if p.kind == "land"]
+
+        # Build initial snapshot (turn 0: Year 1 Spring)
+        init_provs: dict[str, ProvinceDynamic] = {}
+        for p in map_graph.provinces:
+            if p.kind != "land":
+                continue
+            init_provs[p.id] = ProvinceDynamic(
+                owner_id=p.owner_id,
+                is_capital=p.is_capital,
+                development=p.development,
+                control=p.control,
+                unrest=p.unrest,
+                garrison=p.garrison,
+            )
+
+        init_nations = [
+            NationSnapshot(
+                id=n.id,
+                name=n.name,
+                short_name=n.short_name,
+                archetype=n.archetype,
+                tier=n.tier,
+                color=n.color,
+                capital_province_id=n.capital_province_id,
+                treasury=n.treasury,
+                food=n.food,
+                manpower=n.manpower,
+                control=n.control,
+                unrest=n.unrest,
+                province_count=n.province_count,
+                label_pos=list(n.label_pos),
+                is_alive=True,
+                last_policy="farm",
+                last_edict="初定疆土，百废待兴。",
+            )
+            for n in map_graph.nations
+        ]
+
+        init_diplo: dict[str, dict[str, RelationStatus]] = {
+            n.id: {m.id: "neutral" for m in init_nations if m.id != n.id}
+            for n in init_nations
+        }
+
+        self.truces: dict[tuple[str, str], int] = {}
+        self.chronicles: dict[int, str] = {}
+        self.history: list[TurnSnapshot] = [
+            TurnSnapshot(
+                turn=0,
+                year=1,
+                season="spring",
+                provinces=init_provs,
+                nations=init_nations,
+                diplomacy=init_diplo,
+                battles=[],
+                events=[
+                    SimEvent(
+                        turn=0,
+                        year=1,
+                        season="spring",
+                        kind="policy",
+                        text=f"沧澜纪元元年春，天下 {len(init_nations)} 国并立于{map_graph.sea_name}畔，群雄逐鹿启幕。",
+                        major=True,
+                    )
+                ],
+                has_major_event=True,
+            )
+        ]
+
+    @property
+    def latest(self) -> TurnSnapshot:
+        return self.history[-1]
+
+    def get_turn(self, turn: int) -> TurnSnapshot | None:
+        if 0 <= turn < len(self.history):
+            return self.history[turn]
+        return None
+
+    def timeline_markers(self) -> list[dict]:
+        return [
+            {
+                "turn": snap.turn,
+                "year": snap.year,
+                "season": snap.season,
+                "major": snap.has_major_event,
+                "battles": len(snap.battles),
+                "alive_nations": sum(1 for n in snap.nations if n.is_alive),
+            }
+            for snap in self.history
+        ]
+
+    def fork_from_turn(self, turn: int) -> SimulationSession:
+        if not (0 <= turn < len(self.history)):
+            raise ValueError(f"Invalid turn {turn}")
+        new_sess = SimulationSession(self.map)
+        new_sess.history = [snap.model_copy(deep=True) for snap in self.history[: turn + 1]]
+        new_sess.chronicles = {t: txt for t, txt in self.chronicles.items() if t <= turn}
+        new_sess.truces = {}
+        return new_sess
+
+    def apply_divine_intervention(self, kind: str, province_id: str, custom_note: str = "") -> SimEvent:
+        """Apply an impartial God-view macro omen/disaster to a chosen province."""
+        snap = self.latest
+        if province_id not in snap.provinces:
+            raise ValueError(f"无效的陆地郡县 ID：{province_id}")
+        pd = snap.provinces[province_id]
+        ps = self.prov_static[province_id]
+        owner = next((n for n in snap.nations if n.id == pd.owner_id and n.is_alive), None)
+
+        if kind == "bumper_harvest":
+            pd.development = min(98, pd.development + 6)
+            pd.unrest = max(0, pd.unrest - 12)
+            if owner:
+                owner.food += 600
+            desc = f"【天命·丰年】{ps.name}风调雨顺，岁获大稔，民心大安。"
+        elif kind == "drought_famine":
+            pd.development = max(15, pd.development - 5)
+            pd.unrest = min(95, pd.unrest + 18)
+            if owner:
+                owner.food = max(0, owner.food - 500)
+            desc = f"【天命·大旱】{ps.name}赤地千里，颗粒无收，饥民载道。"
+        elif kind == "plague":
+            pd.garrison = max(200, int(pd.garrison * 0.78))
+            pd.unrest = min(95, pd.unrest + 16)
+            desc = f"【天命·灾疫】{ps.name}瘟疫肆虐，军民折损，四境震恐。"
+        elif kind == "bandits":
+            pd.control = max(20, pd.control - 18)
+            pd.unrest = min(95, pd.unrest + 20)
+            pd.garrison = max(200, int(pd.garrison * 0.85))
+            desc = f"【天命·流寇】{ps.name}盗匪蜂起，官道阻绝，中央控制力大减。"
+        else:
+            raise ValueError(f"不支持的天命类型：{kind}")
+
+        if custom_note.strip():
+            desc += f"（{custom_note.strip()[:60]}）"
+
+        # Refresh owner aggregates if owned
+        if owner:
+            owned_ids = [pid for pid, p_dyn in snap.provinces.items() if p_dyn.owner_id == owner.id]
+            owner.manpower = sum(snap.provinces[pid].garrison for pid in owned_ids)
+            owner.control = int(round(sum(snap.provinces[pid].control for pid in owned_ids) / max(1, len(owned_ids))))
+            owner.unrest = int(round(sum(snap.provinces[pid].unrest for pid in owned_ids) / max(1, len(owned_ids))))
+
+        ev = SimEvent(
+            turn=snap.turn,
+            year=snap.year,
+            season=snap.season,
+            kind="disaster",
+            text=desc,
+            nation_ids=[owner.id] if owner else [],
+            major=True,
+        )
+        snap.events.append(ev)
+        snap.has_major_event = True
+        return ev
+
+    def export_chronicle_markdown(self) -> str:
+        """Export complete battle & chronicle history as a clean Markdown document."""
+        lines = [
+            f"# 沧澜域编年史（种子 {self.map.seed} · 局号 {self.sim_id}）",
+            "",
+            f"- **海域**：{self.map.sea_name}",
+            f"- **推演跨度**：第 1 年春季 — 第 {self.latest.year} 年{SEASON_CN[self.latest.season]}（共 {self.latest.turn} 季）",
+            "",
+            "## 当前诸侯格局",
+            "",
+            "| 国家 | 状态 | 领土（郡） | 总兵力 | 国库 | 粮仓 | 控制力 | 动荡度 |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for n in sorted(self.latest.nations, key=lambda x: (-int(x.is_alive), -x.province_count, -x.manpower)):
+            st = "存续" if n.is_alive else "已亡国"
+            lines.append(
+                f"| {n.name} | {st} | {n.province_count} | {n.manpower:,} | {n.treasury} | {n.food} | {n.control}% | {n.unrest}% |"
+            )
+
+        lines.extend(["", "## 历季大事与编年史", ""])
+        for snap in self.history:
+            header = f"### 第 {snap.year} 年 · {SEASON_CN[snap.season]}（T{snap.turn}）"
+            chron = self.chronicles.get(snap.turn, "").strip()
+            if not snap.events and not chron and snap.turn > 0:
+                continue
+            lines.append(header)
+            if chron:
+                lines.extend(["", f"> {chron}", ""])
+            for ev in snap.events:
+                prefix = "**[大事]** " if ev.major else ""
+                lines.append(f"- {prefix}{ev.text}")
+            lines.append("")
+        return "\n".join(lines).strip() + "\n"
+
+    def _naval_reachable_land(self, from_prov_id: str, max_sea_hops: int = 2) -> list[str]:
+        """Return land provinces reachable from a coastal port within max_sea_hops sea zones."""
+        p = self.prov_static[from_prov_id]
+        if not p.is_port or not p.sea_neighbors:
+            return []
+        visited_sea: set[str] = set()
+        q: deque[tuple[str, int]] = deque()
+        for sz in p.sea_neighbors:
+            visited_sea.add(sz)
+            q.append((sz, 1))
+        targets: set[str] = set()
+        while q:
+            sz_id, hops = q.popleft()
+            sz = self.prov_static[sz_id]
+            for land_nb in sz.neighbors:
+                if land_nb != from_prov_id:
+                    targets.add(land_nb)
+            if hops < max_sea_hops:
+                for next_sz in sz.sea_neighbors:
+                    if next_sz not in visited_sea:
+                        visited_sea.add(next_sz)
+                        q.append((next_sz, hops + 1))
+        return sorted(targets)
+
+    def build_candidates(self, snap: TurnSnapshot, nation_id: str) -> dict:
+        """Build strict closed-set legal targets for a nation (shared by Mock AI and M3 LLM Monarch)."""
+        owned_ids = [pid for pid, pd in snap.provinces.items() if pd.owner_id == nation_id]
+        land_targets: list[dict] = []
+        naval_targets: list[dict] = []
+        seen_pairs: set[tuple[str, str]] = set()
+
+        for pid in owned_ids:
+            p_static = self.prov_static[pid]
+            p_dyn = snap.provinces[pid]
+            if p_dyn.garrison < 600:
+                continue
+            for nb in p_static.neighbors:
+                nb_dyn = snap.provinces.get(nb)
+                if not nb_dyn or nb_dyn.owner_id == nation_id:
+                    continue
+                if (pid, nb) not in seen_pairs:
+                    seen_pairs.add((pid, nb))
+                    land_targets.append({
+                        "from": pid,
+                        "target": nb,
+                        "owner": nb_dyn.owner_id,
+                        "defender_garrison": nb_dyn.garrison,
+                        "terrain": self.prov_static[nb].terrain,
+                    })
+            if p_static.is_port:
+                for naval_nb in self._naval_reachable_land(pid, max_sea_hops=2):
+                    nb_dyn = snap.provinces.get(naval_nb)
+                    if not nb_dyn or nb_dyn.owner_id == nation_id:
+                        continue
+                    if (pid, naval_nb) not in seen_pairs:
+                        seen_pairs.add((pid, naval_nb))
+                        naval_targets.append({
+                            "from": pid,
+                            "target": naval_nb,
+                            "owner": nb_dyn.owner_id,
+                            "defender_garrison": nb_dyn.garrison,
+                            "terrain": self.prov_static[naval_nb].terrain,
+                        })
+
+        alive_others = [n.id for n in snap.nations if n.is_alive and n.id != nation_id]
+        return {
+            "owned_provinces": owned_ids,
+            "land_targets": land_targets,
+            "naval_targets": naval_targets,
+            "diplomatic_targets": alive_others,
+            "policies": list(POLICY_CN.keys()),
+        }
+
+    def mock_decide(self, snap: TurnSnapshot, nation: NationSnapshot, candidates: dict, rng: np.random.Generator) -> NationOrder:
+        """Deterministic rule-based Mock AI adhering to the exact NationOrder contract."""
+        diplo = snap.diplomacy.get(nation.id, {})
+        nation_by_id = {n.id: n for n in snap.nations}
+
+        # 1. Policy choice based on internal pressure
+        if nation.unrest >= 38 or nation.control < 52:
+            policy: PolicyType = "pacify"
+        elif nation.food < 700:
+            policy = "farm"
+        elif nation.treasury < 500:
+            policy = "trade" if any(self.prov_static[pid].is_port for pid in candidates["owned_provinces"]) else "tax"
+        elif any(rel == "war" for rel in diplo.values()):
+            policy = "recruit" if nation.manpower < 12000 else "fortify"
+        else:
+            policy = str(rng.choice(["farm", "recruit", "trade", "tax"]))  # type: ignore[assignment]
+
+        recruit_ratio = 0.42 if policy == "recruit" else (0.15 if policy in ("pacify", "farm") else 0.25)
+
+        # 2. Diplomacy
+        diplo_actions: list[DiplomaticAction] = []
+        wars = [oid for oid, rel in diplo.items() if rel == "war" and nation_by_id[oid].is_alive]
+        allies = [oid for oid, rel in diplo.items() if rel == "allied" and nation_by_id[oid].is_alive]
+
+        # Seek peace if exhausted or fighting 2+ wars
+        if len(wars) >= 2 or (wars and (nation.unrest >= 48 or nation.manpower < 3500)):
+            weakest_enemy = min(wars, key=lambda oid: nation_by_id[oid].manpower)
+            diplo_actions.append(DiplomaticAction(action="propose_peace", target_nation_id=weakest_enemy))
+
+        # Seek alliance if weak or threatened
+        if len(allies) == 0 and nation.tier in ("weak", "medium") and rng.random() < 0.28:
+            cands = [oid for oid in candidates["diplomatic_targets"] if diplo.get(oid) == "neutral"]
+            if cands:
+                ally_pick = max(cands, key=lambda oid: nation_by_id[oid].manpower)
+                diplo_actions.append(DiplomaticAction(action="propose_alliance", target_nation_id=ally_pick))
+
+        # 3. Expansion / Attack selection
+        attacks: list[AttackOrder] = []
+        all_targets = [
+            (t, False) for t in candidates["land_targets"]
+        ] + [
+            (t, True) for t in candidates["naval_targets"]
+        ]
+
+        # Filter out allies & truced nations & overlord/vassal
+        valid_targets = []
+        for t, is_naval in all_targets:
+            owner = t["owner"]
+            if owner is not None:
+                rel = diplo.get(owner, "neutral")
+                if rel in ("allied", "truce", "vassal", "overlord"):
+                    continue
+            valid_targets.append((t, is_naval))
+
+        # Prefer neutral lands first, then enemies already at war, then opportunistic war
+        def target_score(item: tuple[dict, bool]) -> float:
+            t, is_naval = item
+            from_g = snap.provinces[t["from"]].garrison
+            def_g = max(200, t["defender_garrison"])
+            ratio = (from_g * 0.65) / def_g
+            score = ratio * 10.0
+            if t["owner"] is None:
+                score += 12.0  # Grab unaligned stepping-stone islands & frontier first!
+            elif diplo.get(t["owner"]) == "war":
+                score += 8.0
+            else:
+                # Don't start new wars lightly if already at war or weak
+                if wars or nation.unrest > 42 or nation.food < 600:
+                    score -= 20.0
+            if is_naval:
+                score += 4.5 if nation.archetype == "东海海权岛国" else -2.5
+            if snap.season == "winter":
+                score -= 3.5
+            return score + float(rng.uniform(-1.5, 1.5))
+
+        valid_targets.sort(key=target_score, reverse=True)
+        used_from: set[str] = set()
+        used_to: set[str] = set()
+
+        max_attacks = 2 if nation.tier == "strong" else 1
+        for t, is_naval in valid_targets:
+            if len(attacks) >= max_attacks:
+                break
+            if t["from"] in used_from or t["target"] in used_to:
+                continue
+            if target_score((t, is_naval)) < 7.5:
+                continue
+            from_g = snap.provinces[t["from"]].garrison
+            send_troops = int(from_g * 0.62)
+            if send_troops < 450:
+                continue
+
+            owner = t["owner"]
+            if owner is not None and diplo.get(owner) == "neutral":
+                # Auto declare war before attacking
+                if not any(d.target_nation_id == owner for d in diplo_actions):
+                    diplo_actions.append(DiplomaticAction(action="declare_war", target_nation_id=owner))
+
+            attacks.append(AttackOrder(
+                from_province_id=t["from"],
+                target_province_id=t["target"],
+                troops=send_troops,
+                is_naval=is_naval,
+            ))
+            used_from.add(t["from"])
+            used_to.add(t["target"])
+
+        edict = f"本季行「{POLICY_CN[policy]}」之策"
+        if attacks:
+            tname = self.prov_static[attacks[0].target_province_id].name
+            edict += f"，遣兵{'渡海' if attacks[0].is_naval else ''}进取{tname}。"
+        else:
+            edict += "，固守疆土以待天时。"
+
+        return NationOrder(
+            nation_id=nation.id,
+            policy=policy,
+            recruit_ratio=recruit_ratio,
+            diplomacy=diplo_actions,
+            attacks=attacks,
+            edict=edict,
+        )
+
+    def step_quarters(self, steps: int = 1) -> list[TurnSnapshot]:
+        produced: list[TurnSnapshot] = []
+        for _ in range(steps):
+            produced.append(self.step_one_quarter())
+        return produced
+
+    def step_one_quarter(self, orders_override: dict[str, NationOrder] | None = None) -> TurnSnapshot:
+        prev = self.latest
+        next_turn = prev.turn + 1
+        next_year = 1 + (next_turn // 4)
+        next_season = SEASONS[next_turn % 4]
+        rng = np.random.default_rng(self.map.seed + next_turn * 104729)
+
+        # Deep copy mutable state
+        provs: dict[str, ProvinceDynamic] = {k: v.model_copy(deep=True) for k, v in prev.provinces.items()}
+        nations: list[NationSnapshot] = [n.model_copy(deep=True) for n in prev.nations]
+        nation_map = {n.id: n for n in nations}
+        diplo: dict[str, dict[str, RelationStatus]] = {k: dict(v) for k, v in prev.diplomacy.items()}
+        events: list[SimEvent] = []
+        battles: list[BattleRecord] = []
+
+        # Expire truces
+        for pair in list(self.truces.keys()):
+            if self.truces[pair] <= next_turn:
+                del self.truces[pair]
+                a, b = pair
+                if diplo.get(a, {}).get(b) == "truce":
+                    diplo[a][b] = "neutral"
+                    diplo[b][a] = "neutral"
+
+        # 1. Gather orders for all alive nations
+        orders: dict[str, NationOrder] = {}
+        for n in nations:
+            if not n.is_alive:
+                continue
+            if orders_override and n.id in orders_override:
+                orders[n.id] = orders_override[n.id]
+            else:
+                cands = self.build_candidates(prev, n.id)
+                orders[n.id] = self.mock_decide(prev, n, cands, rng)
+
+        # 2. Diplomacy Phase
+        for nid, order in orders.items():
+            n = nation_map[nid]
+            for da in order.diplomacy:
+                tid = da.target_nation_id
+                if tid not in nation_map or not nation_map[tid].is_alive or tid == nid:
+                    continue
+                t_nat = nation_map[tid]
+                curr_rel = diplo[nid].get(tid, "neutral")
+                if da.action == "declare_war" and curr_rel in ("neutral", "allied"):
+                    diplo[nid][tid] = "war"
+                    diplo[tid][nid] = "war"
+                    events.append(SimEvent(
+                        turn=next_turn, year=next_year, season=next_season, kind="war",
+                        text=f"{n.name}向{t_nat.name}正式宣战，边境烽烟骤起！",
+                        nation_ids=[nid, tid], major=True,
+                    ))
+                elif da.action == "propose_peace" and curr_rel == "war":
+                    diplo[nid][tid] = "truce"
+                    diplo[tid][nid] = "truce"
+                    pair = (nid, tid) if nid < tid else (tid, nid)
+                    self.truces[pair] = next_turn + 4
+                    events.append(SimEvent(
+                        turn=next_turn, year=next_year, season=next_season, kind="peace",
+                        text=f"{n.name}与{t_nat.name}遣使议和，约定休战一年。",
+                        nation_ids=[nid, tid], major=True,
+                    ))
+                elif da.action == "propose_alliance" and curr_rel == "neutral":
+                    # Accept if mutual interests align
+                    if rng.random() < 0.65:
+                        diplo[nid][tid] = "allied"
+                        diplo[tid][nid] = "allied"
+                        events.append(SimEvent(
+                            turn=next_turn, year=next_year, season=next_season, kind="alliance",
+                            text=f"{n.name}与{t_nat.name}歃血结盟，共谋天下。",
+                            nation_ids=[nid, tid], major=True,
+                        ))
+
+        # 3. Domestic Production, Season Yields, Control & Unrest, Recruitment
+        food_mult = 1.45 if next_season == "autumn" else (1.10 if next_season == "spring" else 0.90)
+        trade_mult = 1.25 if next_season == "summer" else 1.00
+
+        for n in nations:
+            if not n.is_alive:
+                continue
+            order = orders[n.id]
+            n.last_policy = order.policy
+            n.last_edict = order.edict
+            owned = [pid for pid, pd in provs.items() if pd.owner_id == n.id]
+            if not owned:
+                n.is_alive = False
+                continue
+
+            gold_in = 0.0
+            food_in = 0.0
+            for pid in owned:
+                ps = self.prov_static[pid]
+                pd = provs[pid]
+                eff = 0.45 + 0.55 * (pd.control / 100.0)
+                g_y = ps.gold_yield * (1.0 + pd.development / 120.0) * eff
+                f_y = ps.food_yield * (1.0 + pd.development / 150.0) * eff * food_mult
+                if ps.is_port:
+                    g_y *= trade_mult
+                if order.policy == "tax":
+                    g_y *= 1.25
+                    pd.unrest = min(95, pd.unrest + 3)
+                elif order.policy == "farm":
+                    f_y *= 1.25
+                    pd.development = min(98, pd.development + (2 if next_season == "spring" else 1))
+                elif order.policy == "trade" and ps.is_port:
+                    g_y *= 1.35
+                elif order.policy == "pacify":
+                    pd.control = min(98, pd.control + 5)
+                    pd.unrest = max(0, pd.unrest - 6)
+                elif order.policy == "fortify":
+                    pd.control = min(98, pd.control + 2)
+
+                # Over-extension natural control drag for huge empires
+                if len(owned) > 8 and not pd.is_capital:
+                    pd.control = max(30, pd.control - 1)
+
+                gold_in += g_y * 4.5
+                food_in += f_y * 4.2
+
+            total_garrison = sum(provs[pid].garrison for pid in owned)
+            upkeep_gold = total_garrison * 0.018
+            upkeep_food = total_garrison * 0.025 * (1.15 if next_season == "winter" else 1.0)
+
+            n.treasury = max(0, int(n.treasury + gold_in - upkeep_gold))
+            n.food = max(0, int(n.food + food_in - upkeep_food))
+
+            # Food shortage causes unrest & slight attrition
+            if n.food == 0:
+                for pid in owned:
+                    provs[pid].unrest = min(95, provs[pid].unrest + 5)
+                    provs[pid].garrison = max(200, int(provs[pid].garrison * 0.92))
+
+            # Recruitment distributed toward border/capital provinces
+            recruit_spend = int(n.treasury * order.recruit_ratio)
+            if recruit_spend >= 40 and n.food >= 150:
+                new_troops = int(recruit_spend * (4.2 if order.policy == "recruit" else 3.2))
+                n.treasury -= recruit_spend
+                # Prioritize capital & frontline provinces
+                frontline = [
+                    pid for pid in owned
+                    if any(provs[nb].owner_id != n.id for nb in self.prov_static[pid].neighbors if nb in provs)
+                    or provs[pid].is_capital
+                ] or owned
+                per_p = max(1, new_troops // len(frontline))
+                for pid in frontline:
+                    provs[pid].garrison = min(9000, provs[pid].garrison + per_p)
+
+        # 4. Random Macro Seasonal Event (15% chance per quarter)
+        if rng.random() < 0.16:
+            rand_pid = str(rng.choice(self.land_ids))
+            rp = provs[rand_pid]
+            rps = self.prov_static[rand_pid]
+            if next_season == "autumn" and rng.random() < 0.5:
+                if rp.owner_id and rp.owner_id in nation_map:
+                    nation_map[rp.owner_id].food += 450
+                rp.unrest = max(0, rp.unrest - 5)
+                events.append(SimEvent(
+                    turn=next_turn, year=next_year, season=next_season, kind="disaster",
+                    text=f"{rps.name}秋收大稔，粮仓丰盈，民心安定。",
+                    nation_ids=[rp.owner_id] if rp.owner_id else [], major=False,
+                ))
+            else:
+                rp.unrest = min(95, rp.unrest + 12)
+                rp.garrison = max(200, int(rp.garrison * 0.88))
+                events.append(SimEvent(
+                    turn=next_turn, year=next_year, season=next_season, kind="disaster",
+                    text=f"{rps.name}突发灾疫，百姓流离，地方动荡加剧。",
+                    nation_ids=[rp.owner_id] if rp.owner_id else [], major=False,
+                ))
+
+        # 5. Combat & Conquest Phase
+        for nid, order in orders.items():
+            attacker = nation_map[nid]
+            if not attacker.is_alive:
+                continue
+            for atk in order.attacks:
+                src_p = provs.get(atk.from_province_id)
+                dst_p = provs.get(atk.target_province_id)
+                if not src_p or not dst_p or src_p.owner_id != nid or dst_p.owner_id == nid:
+                    continue
+
+                sent = min(atk.troops, max(0, src_p.garrison - 300))
+                if sent < 300:
+                    continue
+                src_p.garrison -= sent
+
+                def_id = dst_p.owner_id
+                def_troops = dst_p.garrison
+                dst_static = self.prov_static[atk.target_province_id]
+
+                # Terrain + Season + Capital + Naval defense calculation
+                def_mult = TERRAIN_DEF_BONUS.get(dst_static.terrain, 1.0)
+                if dst_p.is_capital:
+                    def_mult += 0.20
+                if next_season == "winter":
+                    def_mult += 0.22
+                if atk.is_naval and next_season != "summer":
+                    def_mult += 0.14
+                if def_id and orders.get(def_id) and orders[def_id].policy == "fortify":
+                    def_mult += 0.15
+
+                atk_power = sent * float(rng.uniform(0.92, 1.10))
+                def_power = max(150.0, def_troops * def_mult * float(rng.uniform(0.92, 1.08)))
+
+                captured = atk_power > def_power
+                if captured:
+                    atk_loss = int(sent * min(0.65, (def_power / max(atk_power, 1.0)) * 0.58))
+                    def_loss = int(def_troops * 0.78)
+                    survivors = max(250, sent - atk_loss)
+                    old_owner_name = nation_map[def_id].name if (def_id and def_id in nation_map) else "无主守军"
+                    dst_p.owner_id = nid
+                    dst_p.garrison = survivors
+                    dst_p.control = max(35, dst_p.control - 18)
+                    dst_p.unrest = min(85, dst_p.unrest + 14)
+                    dst_p.is_capital = False
+                    events.append(SimEvent(
+                        turn=next_turn, year=next_year, season=next_season, kind="capture",
+                        text=f"{attacker.name}大军{'渡海' if atk.is_naval else ''}攻克{dst_static.name}（原属{old_owner_name}）！",
+                        nation_ids=[x for x in [nid, def_id] if x],
+                        major=(def_id is not None),
+                    ))
+                else:
+                    atk_loss = int(sent * 0.62)
+                    def_loss = int(def_troops * min(0.55, (atk_power / max(def_power, 1.0)) * 0.45))
+                    dst_p.garrison = max(200, def_troops - def_loss)
+                    src_p.garrison += max(0, sent - atk_loss)
+
+                battles.append(BattleRecord(
+                    attacker_id=nid,
+                    defender_id=def_id,
+                    from_province_id=atk.from_province_id,
+                    target_province_id=atk.target_province_id,
+                    target_name=dst_static.name,
+                    from_pos=list(self.prov_static[atk.from_province_id].center),
+                    to_pos=list(dst_static.center),
+                    attacker_troops=sent,
+                    defender_troops=def_troops,
+                    attacker_loss=atk_loss,
+                    defender_loss=def_loss,
+                    captured=captured,
+                    is_naval=atk.is_naval,
+                ))
+
+        # 6. Recalculate Nation Aggregates, Capital Relocation & Elimination
+        for n in nations:
+            owned = [pid for pid, pd in provs.items() if pd.owner_id == n.id]
+            n.province_count = len(owned)
+            if not owned:
+                if n.is_alive:
+                    n.is_alive = False
+                    n.manpower = 0
+                    events.append(SimEvent(
+                        turn=next_turn, year=next_year, season=next_season, kind="elimination",
+                        text=f"国祚倾覆！{n.name}丧失全部疆土，正式覆灭。",
+                        nation_ids=[n.id], major=True,
+                    ))
+                continue
+
+            # Ensure capital exists
+            if not any(provs[pid].is_capital for pid in owned):
+                new_cap = max(owned, key=lambda pid: provs[pid].development)
+                provs[new_cap].is_capital = True
+                n.capital_province_id = new_cap
+
+            n.manpower = sum(provs[pid].garrison for pid in owned)
+            n.control = int(round(sum(provs[pid].control for pid in owned) / len(owned)))
+            n.unrest = int(round(sum(provs[pid].unrest for pid in owned) / len(owned)))
+            n.label_pos = [
+                round(sum(self.prov_static[pid].center[0] for pid in owned) / len(owned), 1),
+                round(sum(self.prov_static[pid].center[1] for pid in owned) / len(owned), 1),
+            ]
+
+        snap = TurnSnapshot(
+            turn=next_turn,
+            year=next_year,
+            season=next_season,
+            provinces=provs,
+            nations=nations,
+            diplomacy=diplo,
+            battles=battles,
+            events=events,
+            has_major_event=any(e.major for e in events),
+        )
+        self.history.append(snap)
+        return snap
+
+
+class SimulationRegistry:
+    """Thread-safe in-memory store for active simulation sessions."""
+
+    def __init__(self) -> None:
+        self._sessions: dict[str, SimulationSession] = {}
+
+    def create(self, seed: int | None = None, nation_count: int = 7) -> SimulationSession:
+        m = generate_map(seed=seed, nation_count=nation_count)
+        sess = SimulationSession(m)
+        self._sessions[sess.sim_id] = sess
+        return sess
+
+    def get(self, sim_id: str) -> SimulationSession | None:
+        return self._sessions.get(sim_id)
+
+    def register(self, sess: SimulationSession) -> SimulationSession:
+        self._sessions[sess.sim_id] = sess
+        return sess
+
+
+REGISTRY = SimulationRegistry()

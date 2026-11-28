@@ -1,0 +1,498 @@
+import type { BattleRecord, LayerMode, MapGraph, Nation, Province, TerrainType } from '../types/map';
+
+const TERRAIN_COLORS: Record<TerrainType, string> = {
+  plains: '#e3d9b8',
+  hills: '#d6c69e',
+  mountain: '#c6b699',
+  forest: '#b4c599',
+  marsh: '#a7bda3',
+  island: '#dfd1a8',
+  sea: '#b2c1bc',
+};
+
+function traceRing(ctx: CanvasRenderingContext2D, ring: number[][]) {
+  if (ring.length < 3) return;
+  ctx.moveTo(ring[0][0], ring[0][1]);
+  for (let i = 1; i < ring.length; i++) {
+    ctx.lineTo(ring[i][0], ring[i][1]);
+  }
+  ctx.closePath();
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function heatColor(value: number, lowRgb: [number, number, number], highRgb: [number, number, number], alpha = 0.72): string {
+  const t = Math.max(0, Math.min(1, value / 100));
+  const r = Math.round(lowRgb[0] + (highRgb[0] - lowRgb[0]) * t);
+  const g = Math.round(lowRgb[1] + (highRgb[1] - lowRgb[1]) * t);
+  const b = Math.round(lowRgb[2] + (highRgb[2] - lowRgb[2]) * t);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function getProvinceFill(prov: Province, layer: LayerMode, nationMap: Map<string, Nation>): string {
+  if (prov.kind === 'sea') return 'transparent';
+  if (layer === 'political') {
+    if (!prov.owner_id) return 'rgba(227, 217, 184, 0.35)';
+    const n = nationMap.get(prov.owner_id);
+    return n ? hexToRgba(n.color, 0.54) : 'rgba(227, 217, 184, 0.35)';
+  }
+  if (layer === 'terrain') {
+    return TERRAIN_COLORS[prov.terrain] ?? '#e3d9b8';
+  }
+  if (layer === 'development') {
+    return heatColor(prov.development, [232, 224, 198], [198, 128, 38], 0.78);
+  }
+  if (layer === 'control') {
+    return heatColor(prov.control, [224, 178, 146], [56, 134, 118], 0.75);
+  }
+  // unrest
+  return heatColor(prov.unrest * 2.2, [196, 214, 184], [192, 68, 56], 0.78);
+}
+
+function drawMountain(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
+  const half = size * 0.65;
+  const h = size * 0.72;
+  // Lit left slope
+  ctx.beginPath();
+  ctx.moveTo(x, y - h);
+  ctx.lineTo(x - half, y + h * 0.35);
+  ctx.lineTo(x + size * 0.08, y + h * 0.35);
+  ctx.closePath();
+  ctx.fillStyle = '#e7ddc4';
+  ctx.fill();
+
+  // Shaded right slope
+  ctx.beginPath();
+  ctx.moveTo(x, y - h);
+  ctx.lineTo(x + size * 0.08, y + h * 0.35);
+  ctx.lineTo(x + half, y + h * 0.35);
+  ctx.closePath();
+  ctx.fillStyle = '#b49e7c';
+  ctx.fill();
+
+  // Ink ridge outline
+  ctx.beginPath();
+  ctx.moveTo(x - half, y + h * 0.35);
+  ctx.lineTo(x, y - h);
+  ctx.lineTo(x + half, y + h * 0.35);
+  ctx.moveTo(x, y - h);
+  ctx.lineTo(x + size * 0.08, y + h * 0.35);
+  ctx.strokeStyle = 'rgba(66, 52, 38, 0.78)';
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+}
+
+function drawForestCluster(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number) {
+  const puffs: [number, number, number][] = [
+    [0, 0, radius * 0.62],
+    [-radius * 0.48, radius * 0.16, radius * 0.48],
+    [radius * 0.46, radius * 0.14, radius * 0.5],
+    [0, -radius * 0.36, radius * 0.45],
+  ];
+  ctx.fillStyle = 'rgba(116, 146, 86, 0.62)';
+  ctx.strokeStyle = 'rgba(62, 82, 48, 0.62)';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  for (const [dx, dy, r] of puffs) {
+    ctx.moveTo(x + dx + r, y + dy);
+    ctx.arc(x + dx, y + dy, r, 0, Math.PI * 2);
+  }
+  ctx.fill();
+  ctx.stroke();
+}
+
+function drawCastleIcon(ctx: CanvasRenderingContext2D, x: number, y: number, isCapital: boolean) {
+  const s = isCapital ? 7.5 : 5.2;
+  ctx.save();
+  ctx.fillStyle = isCapital ? '#f7f1df' : '#ede4cb';
+  ctx.strokeStyle = '#3b2e22';
+  ctx.lineWidth = 1.4;
+
+  // Base fortress walls
+  ctx.beginPath();
+  ctx.rect(x - s, y - s * 0.55, s * 2, s * 1.15);
+  ctx.fill();
+  ctx.stroke();
+
+  // Battlements
+  const merlonW = (s * 2) / 5;
+  for (let i = 0; i < 5; i += 2) {
+    ctx.fillRect(x - s + i * merlonW, y - s * 0.95, merlonW, s * 0.4);
+    ctx.strokeRect(x - s + i * merlonW, y - s * 0.95, merlonW, s * 0.4);
+  }
+
+  // Flag for capital
+  if (isCapital) {
+    ctx.beginPath();
+    ctx.moveTo(x, y - s * 0.95);
+    ctx.lineTo(x, y - s * 2.2);
+    ctx.strokeStyle = '#3b2e22';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(x, y - s * 2.2);
+    ctx.lineTo(x + s * 1.1, y - s * 1.85);
+    ctx.lineTo(x, y - s * 1.45);
+    ctx.closePath();
+    ctx.fillStyle = '#b93b32';
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawBattleArrow(ctx: CanvasRenderingContext2D, b: BattleRecord) {
+  const [x1, y1] = b.from_pos;
+  const [x2, y2] = b.to_pos;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 10) return;
+
+  // Slight curve control point
+  const mx = (x1 + x2) * 0.5 - dy * 0.14;
+  const my = (y1 + y2) * 0.5 + dx * 0.14;
+
+  const strokeColor = b.is_naval
+    ? (b.captured ? '#1c5d85' : 'rgba(28, 93, 133, 0.72)')
+    : (b.captured ? '#b82d20' : 'rgba(138, 62, 42, 0.72)');
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.quadraticCurveTo(mx, my, x2, y2);
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = b.captured ? 3.2 : 2.1;
+  if (!b.captured) ctx.setLineDash([6, 4]);
+  ctx.stroke();
+
+  // Arrowhead at target
+  const angle = Math.atan2(y2 - my, x2 - mx);
+  const headLen = b.captured ? 12 : 9;
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - headLen * Math.cos(angle - 0.42), y2 - headLen * Math.sin(angle - 0.42));
+  ctx.lineTo(x2 - headLen * Math.cos(angle + 0.42), y2 - headLen * Math.sin(angle + 0.42));
+  ctx.closePath();
+  ctx.fillStyle = strokeColor;
+  ctx.fill();
+
+  // Capture ring marker
+  if (b.captured) {
+    ctx.beginPath();
+    ctx.arc(x2, y2, 7.5, 0, Math.PI * 2);
+    ctx.strokeStyle = '#f8e6b8';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export function renderParchmentMap(
+  ctx: CanvasRenderingContext2D,
+  map: MapGraph,
+  opts: {
+    layer: LayerMode;
+    showLabels: boolean;
+    showRoutes: boolean;
+    selectedProvinceId: string | null;
+    hoveredProvinceId: string | null;
+    zoom: number;
+    battles?: BattleRecord[];
+  },
+) {
+  const { width, height } = map;
+  const nationMap = new Map<string, Nation>(map.nations.map((n) => [n.id, n]));
+  const provMap = new Map<string, Province>(map.provinces.map((p) => [p.id, p]));
+
+  // 1. Ocean parchment background
+  const oceanGrad = ctx.createRadialGradient(
+    width * 0.68,
+    height * 0.5,
+    120,
+    width * 0.5,
+    height * 0.5,
+    width * 0.85,
+  );
+  oceanGrad.addColorStop(0, '#c0ceca');
+  oceanGrad.addColorStop(1, '#a6b7b2');
+  ctx.fillStyle = oceanGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Subtle cartographic sea graticule
+  ctx.save();
+  ctx.strokeStyle = 'rgba(65, 86, 84, 0.11)';
+  ctx.lineWidth = 1;
+  for (let gx = 160; gx < width; gx += 160) {
+    ctx.beginPath();
+    ctx.moveTo(gx, 0);
+    ctx.lineTo(gx, height);
+    ctx.stroke();
+  }
+  for (let gy = 160; gy < height; gy += 160) {
+    ctx.beginPath();
+    ctx.moveTo(0, gy);
+    ctx.lineTo(width, gy);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 2. Concentric coastline water ripples (crisp Civ-Atlas style contour rings)
+  const rippleSpecs: [number, string][] = [
+    [32, 'rgba(84, 108, 104, 0.14)'],
+    [22, 'rgba(84, 108, 104, 0.22)'],
+    [13, 'rgba(76, 98, 94, 0.30)'],
+    [6, 'rgba(66, 86, 82, 0.38)'],
+  ];
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  for (const [lw, color] of rippleSpecs) {
+    ctx.beginPath();
+    for (const loop of map.coastline_loops) {
+      traceRing(ctx, loop);
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 3. Base warm parchment landmass
+  ctx.save();
+  ctx.beginPath();
+  for (const loop of map.coastline_loops) {
+    traceRing(ctx, loop);
+  }
+  const landGrad = ctx.createLinearGradient(0, 0, width, height);
+  landGrad.addColorStop(0, '#e5dcc1');
+  landGrad.addColorStop(0.5, '#dfd4b5');
+  landGrad.addColorStop(1, '#d7caa6');
+  ctx.fillStyle = landGrad;
+  ctx.fill();
+  ctx.restore();
+
+  // 4. Province thematic fills & internal dashed borders
+  for (const prov of map.provinces) {
+    if (prov.kind !== 'land' || prov.rings.length === 0) continue;
+    ctx.save();
+    ctx.beginPath();
+    for (const ring of prov.rings) {
+      traceRing(ctx, ring);
+    }
+    ctx.fillStyle = getProvinceFill(prov, opts.layer, nationMap);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(74, 58, 42, 0.34)';
+    ctx.lineWidth = 1.1;
+    ctx.setLineDash([4, 4]);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 5. Crisp dark ink coastlines
+  ctx.save();
+  ctx.beginPath();
+  for (const loop of map.coastline_loops) {
+    traceRing(ctx, loop);
+  }
+  ctx.strokeStyle = '#3b2f24';
+  ctx.lineWidth = 2.4;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  ctx.restore();
+
+  // 6. Winding rivers
+  ctx.save();
+  ctx.strokeStyle = '#5a829c';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const river of map.rivers) {
+    if (river.length < 2) continue;
+    ctx.beginPath();
+    ctx.moveTo(river[0][0], river[0][1]);
+    for (let i = 1; i < river.length - 1; i++) {
+      const mx = (river[i][0] + river[i + 1][0]) * 0.5;
+      const my = (river[i][1] + river[i + 1][1]) * 0.5;
+      ctx.quadraticCurveTo(river[i][0], river[i][1], mx, my);
+    }
+    const last = river[river.length - 1];
+    ctx.lineTo(last[0], last[1]);
+    ctx.lineWidth = 2.3;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 7. Hand-drawn forest clusters & mountain peaks
+  for (const f of map.forest_clusters) {
+    drawForestCluster(ctx, f.x, f.y, f.radius);
+  }
+  for (const m of map.mountain_peaks) {
+    drawMountain(ctx, m.x, m.y, m.size);
+  }
+
+  // 8. Optional strategic routes & sea lanes
+  if (opts.showRoutes) {
+    ctx.save();
+    for (const edge of map.edges) {
+      const a = provMap.get(edge.source);
+      const b = provMap.get(edge.target);
+      if (!a || !b) continue;
+      ctx.beginPath();
+      ctx.moveTo(a.center[0], a.center[1]);
+      ctx.lineTo(b.center[0], b.center[1]);
+      if (edge.kind === 'sea' || edge.kind === 'port') {
+        ctx.strokeStyle = 'rgba(42, 88, 114, 0.38)';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([6, 6]);
+      } else if (edge.kind === 'mountain_pass') {
+        ctx.strokeStyle = 'rgba(154, 62, 42, 0.58)';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([3, 3]);
+      } else {
+        ctx.strokeStyle = 'rgba(90, 74, 52, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([]);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 9. Highlight selected / hovered province + reachable neighbors
+  const activeId = opts.selectedProvinceId ?? opts.hoveredProvinceId;
+  if (activeId) {
+    const activeProv = provMap.get(activeId);
+    if (activeProv) {
+      // Subtle highlight on neighbors
+      for (const nbId of [...activeProv.neighbors, ...activeProv.sea_neighbors]) {
+        const nb = provMap.get(nbId);
+        if (!nb) continue;
+        ctx.save();
+        ctx.beginPath();
+        for (const ring of nb.rings) traceRing(ctx, ring);
+        ctx.fillStyle = nb.kind === 'sea' ? 'rgba(64, 134, 168, 0.14)' : 'rgba(255, 240, 175, 0.22)';
+        ctx.fill();
+        ctx.restore();
+      }
+      // Crisp gold border on active province
+      ctx.save();
+      ctx.beginPath();
+      for (const ring of activeProv.rings) traceRing(ctx, ring);
+      ctx.fillStyle = 'rgba(255, 246, 200, 0.24)';
+      ctx.fill();
+      ctx.strokeStyle = '#9c3d1e';
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 10. City / Fortress / Port Icons
+  for (const prov of map.provinces) {
+    if (prov.kind !== 'land') continue;
+    const [cx, cy] = prov.center;
+    if (prov.is_capital) {
+      drawCastleIcon(ctx, cx, cy, true);
+    } else if (prov.is_chokepoint) {
+      drawCastleIcon(ctx, cx, cy, false);
+    } else if (prov.is_port) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#f5eed8';
+      ctx.strokeStyle = '#2d4b5a';
+      ctx.lineWidth = 1.6;
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 11. Calligraphy Labels (Sea name, Nation names, Province names)
+  if (opts.showLabels) {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Sea Name placed cleanly in open strait water (avoiding stepping-stone islands)
+    const spacedSea = map.sea_name.split('').join('  ');
+    const seaLabelX = width * 0.69;
+    const seaLabelY = height * 0.24;
+    ctx.font = '600 28px "Noto Serif SC", "Songti SC", "STSong", serif';
+    ctx.fillStyle = 'rgba(46, 84, 102, 0.80)';
+    ctx.fillText(spacedSea, seaLabelX, seaLabelY);
+
+    // Province labels (capitals + key cities, or all when zoomed in)
+    for (const prov of map.provinces) {
+      if (prov.kind !== 'land') continue;
+      if (!prov.is_capital && !prov.is_chokepoint && opts.zoom < 1.12) continue;
+      const [cx, cy] = prov.center;
+      const fontSize = prov.is_capital ? 14 : 11.5;
+      ctx.font = `${prov.is_capital ? '700' : '500'} ${fontSize}px "Noto Serif SC", "Songti SC", serif`;
+      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = 'rgba(244, 236, 214, 0.88)';
+      ctx.strokeText(prov.name, cx, cy + (prov.is_capital ? 17 : 14));
+      ctx.fillStyle = prov.is_capital ? '#2b1e14' : '#4a3b2c';
+      ctx.fillText(prov.name, cx, cy + (prov.is_capital ? 17 : 14));
+    }
+
+    // Large Nation names (alive nations only)
+    for (const nation of map.nations) {
+      if (nation.is_alive === false || nation.province_count <= 0) continue;
+      const [lx, ly] = nation.label_pos;
+      ctx.font = '700 34px "Noto Serif SC", "Kaiti SC", "STKaiti", "Songti SC", serif';
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = 'rgba(245, 238, 218, 0.82)';
+      ctx.strokeText(nation.short_name, lx, ly - 18);
+      ctx.fillStyle = '#2c2017';
+      ctx.fillText(nation.short_name, lx, ly - 18);
+    }
+    ctx.restore();
+  }
+
+  // 12. Battle & March Arrows for current quarter
+  if (opts.battles && opts.battles.length > 0) {
+    for (const b of opts.battles) {
+      drawBattleArrow(ctx, b);
+    }
+  }
+}
+
+function pointInRing(x: number, y: number, ring: number[][]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersect = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function findProvinceAtPoint(map: MapGraph, x: number, y: number): Province | null {
+  // Check land provinces first so islands/coasts win over sea zones
+  for (const prov of map.provinces) {
+    if (prov.kind !== 'land') continue;
+    for (const ring of prov.rings) {
+      if (pointInRing(x, y, ring)) return prov;
+    }
+  }
+  for (const prov of map.provinces) {
+    if (prov.kind !== 'sea') continue;
+    for (const ring of prov.rings) {
+      if (pointInRing(x, y, ring)) return prov;
+    }
+  }
+  return null;
+}

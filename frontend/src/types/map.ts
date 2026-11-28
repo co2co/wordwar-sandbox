@@ -1,0 +1,153 @@
+export type TerrainType =
+  | 'plains'
+  | 'hills'
+  | 'mountain'
+  | 'forest'
+  | 'marsh'
+  | 'island'
+  | 'sea';
+
+export type LayerMode = 'political' | 'terrain' | 'development' | 'control' | 'unrest';
+export type SeasonType = 'spring' | 'summer' | 'autumn' | 'winter';
+export type RelationStatus = 'neutral' | 'allied' | 'war' | 'truce' | 'vassal' | 'overlord';
+
+export interface MountainPeak {
+  x: number;
+  y: number;
+  size: number;
+}
+
+export interface ForestCluster {
+  x: number;
+  y: number;
+  radius: number;
+}
+
+export interface Province {
+  id: string;
+  name: string;
+  kind: 'land' | 'sea';
+  terrain: TerrainType;
+  owner_id: string | null;
+  is_capital: boolean;
+  is_port: boolean;
+  is_chokepoint: boolean;
+  center: [number, number];
+  rings: number[][][];
+  elevation: number;
+  development: number;
+  control: number;
+  unrest: number;
+  garrison: number;
+  food_yield: number;
+  gold_yield: number;
+  neighbors: string[];
+  sea_neighbors: string[];
+}
+
+export interface Nation {
+  id: string;
+  name: string;
+  short_name: string;
+  archetype: string;
+  tier: 'strong' | 'medium' | 'weak';
+  color: string;
+  capital_province_id: string;
+  treasury: number;
+  food: number;
+  manpower: number;
+  control: number;
+  unrest: number;
+  province_count: number;
+  label_pos: [number, number];
+  is_alive?: boolean;
+  last_policy?: string;
+  last_edict?: string;
+}
+
+export interface MapEdge {
+  source: string;
+  target: string;
+  kind: 'land' | 'mountain_pass' | 'river' | 'sea' | 'port';
+}
+
+export interface MapGraph {
+  seed: number;
+  width: number;
+  height: number;
+  generation_ms: number;
+  sea_name: string;
+  coastline_loops: number[][][];
+  rivers: number[][][];
+  mountain_peaks: MountainPeak[];
+  forest_clusters: ForestCluster[];
+  provinces: Province[];
+  nations: Nation[];
+  edges: MapEdge[];
+}
+
+export interface ProvinceDynamic {
+  owner_id: string | null;
+  is_capital: boolean;
+  development: number;
+  control: number;
+  unrest: number;
+  garrison: number;
+}
+
+export interface BattleRecord {
+  attacker_id: string;
+  defender_id: string | null;
+  from_province_id: string;
+  target_province_id: string;
+  target_name: string;
+  from_pos: [number, number];
+  to_pos: [number, number];
+  attacker_troops: number;
+  defender_troops: number;
+  attacker_loss: number;
+  defender_loss: number;
+  captured: boolean;
+  is_naval: boolean;
+}
+
+export interface SimEvent {
+  turn: number;
+  year: number;
+  season: SeasonType;
+  kind: string;
+  text: string;
+  nation_ids: string[];
+  major: boolean;
+}
+
+export interface TurnSnapshot {
+  turn: number;
+  year: number;
+  season: SeasonType;
+  provinces: Record<string, ProvinceDynamic>;
+  nations: Nation[];
+  diplomacy: Record<string, Record<string, RelationStatus>>;
+  battles: BattleRecord[];
+  events: SimEvent[];
+  has_major_event: boolean;
+}
+
+export interface TimelineMarker {
+  turn: number;
+  year: number;
+  season: SeasonType;
+  major: boolean;
+  battles: number;
+  alive_nations: number;
+}
+
+export interface SimulationSummary {
+  sim_id: string;
+  seed: number;
+  current_turn: number;
+  total_turns: number;
+  map: MapGraph;
+  latest: TurnSnapshot;
+  timeline_markers: TimelineMarker[];
+}
