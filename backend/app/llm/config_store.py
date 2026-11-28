@@ -8,6 +8,7 @@ import threading
 from typing import Any
 
 MASK_PLACEHOLDER = "••••••••"
+RULE_ENGINE_PROFILE = "__rule__"
 DEFAULT_CONFIG_PATH = Path("runtime") / "llm_config.json"
 
 DEFAULT_PROFILE: dict[str, Any] = {
@@ -255,7 +256,7 @@ def set_entity_binding(
     with _STORE_LOCK:
         store = load_store(config_path)
         norm = normalize_binding(binding, store["main_profile"])
-        if not norm["same_llm"] and norm["profile"] not in store["profiles"]:
+        if not norm["same_llm"] and norm["profile"] != RULE_ENGINE_PROFILE and norm["profile"] not in store["profiles"]:
             raise KeyError(f"目标档案「{norm['profile']}」不存在")
         store["entities"][clean_id] = norm
         return save_store(store, config_path)
@@ -280,6 +281,24 @@ def resolve_entity_config(
         binding = normalize_binding(None, main_name)
 
     same_llm = bool(binding.get("same_llm", True))
+    if not same_llm and binding.get("profile") == RULE_ENGINE_PROFILE:
+        effective = {"engine": "rule", "model": "内置规则", "base_url": ""}
+        meta = {
+            "entity_id": entity_id,
+            "same_llm": False,
+            "profile": "【规则】",
+            "main_profile": main_name,
+            "inherited": False,
+            "is_rule": True,
+            "model": "内置引擎",
+            "base_url": "",
+            "temperature": None,
+            "max_tokens": None,
+            "think": None,
+            "has_param_override": False,
+        }
+        return effective, meta
+
     target_profile = main_name if same_llm else (binding.get("profile") or main_name)
     if target_profile not in profiles:
         target_profile = main_name

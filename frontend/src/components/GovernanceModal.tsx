@@ -480,19 +480,20 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
           {tab === 'entities' && cfg && (
             <div className="gov-section">
               <div className="muted-tag">
-                取消勾选「继承主 LLM」即可在下拉框中为任意国家指定独立云端/本地档案，实现多模型红蓝对抗。
+                取消勾选「继承主 LLM」即可在下拉框中为国家指定独立云端/本地档案，或选择「【规则】内置引擎」免 LLM 秒速托管，便于做少国 LLM 逆袭与提速推演。
               </div>
               <div className="entity-cards">
                 {entityList.map((ent) => {
                   const b = draftBindings[ent.id] ?? { same_llm: true, profile: cfg.main_profile, temperature: null, max_tokens: null, think: null };
                   const res = cfg.resolved[ent.id];
                   const isFocused = focusEntityId === ent.id;
+                  const isRuleMode = !b.same_llm && b.profile === '__rule__';
                   return (
                     <div key={ent.id} className={`entity-card ${isFocused ? 'focused' : ''}`}>
                       <div className="entity-card-head">
                         <strong>{ent.label}</strong>
                         <span className="muted-tag">
-                          {res ? `${res.inherited ? '继承主 LLM' : '独立档案'}：${res.profile} · ${res.model}` : ent.id}
+                          {res ? `${res.inherited ? '继承主 LLM' : res.profile === '【规则】' ? '内置规则托管' : '独立档案'}：${res.profile} · ${res.model}` : ent.id}
                         </span>
                       </div>
                       <div className="entity-card-controls">
@@ -509,16 +510,21 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
                           value={b.profile}
                           onChange={(e) => setDraftBindings({ ...draftBindings, [ent.id]: { ...b, profile: e.target.value } })}
                         >
+                          {ent.group === 'nation' && (
+                            <option value="__rule__">【规则】内置引擎（免LLM）</option>
+                          )}
                           {profileNames.map((pn) => <option key={pn} value={pn}>{pn}</option>)}
                         </select>
                         <input
                           type="number"
                           step="0.05"
                           placeholder="Temp(继承)"
+                          disabled={isRuleMode}
                           value={b.temperature ?? ''}
                           onChange={(e) => setDraftBindings({ ...draftBindings, [ent.id]: { ...b, temperature: e.target.value === '' ? null : Number(e.target.value) } })}
                         />
                         <select
+                          disabled={isRuleMode}
                           value={b.think ?? ''}
                           onChange={(e) => setDraftBindings({ ...draftBindings, [ent.id]: { ...b, think: e.target.value || null } })}
                         >
@@ -527,7 +533,7 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
                           <option value="on">think: on</option>
                           <option value="auto">think: auto</option>
                         </select>
-                        <button type="button" className="btn-secondary" onClick={() => void handleTestEntity(ent.id)}>测试</button>
+                        <button type="button" className="btn-secondary" disabled={isRuleMode} onClick={() => void handleTestEntity(ent.id)}>测试</button>
                         <button type="button" className="btn-primary" onClick={() => void handleSaveEntity(ent.id)}>保存</button>
                       </div>
                     </div>

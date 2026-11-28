@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import time
 from typing import Any, Callable, Iterator
+import numpy as np
 
 from ..cognitive.persona_memory import append_shared_memory, append_turn_memory
 from ..llm.client import LLMCallError, chat_completion, chat_completion_stream
@@ -238,12 +239,60 @@ def iter_llm_quarter_events(
     failures: list[dict[str, str]] = []
     decision_cards: list[dict[str, Any]] = []
     sent_secrets_count = 0
+    rule_rng = np.random.default_rng(sess.map.seed + (snap_before.turn + 1) * 31337)
 
     for n in snap_before.nations:
         if not n.is_alive:
             continue
         entity_route_id = f"nation:{scenario_id}:{n.id}"
         _, planned_meta = resolve_entity_config(active_store, entity_route_id)
+
+        # Fast built-in Rule Engine branch (zero LLM call!)
+        if planned_meta.get("is_rule"):
+            cands = sess.build_candidates(snap_before, n.id)
+            rule_order = sess.mock_decide(snap_before, n, cands, rule_rng)
+            orders_override[n.id] = rule_order
+            nation_metas[n.id] = planned_meta
+            card = {
+                "type": "nation_done",
+                "nation_id": n.id,
+                "nation_name": n.name,
+                "short_name": n.short_name,
+                "color": n.color,
+                "profile": "【规则】",
+                "model": "内置引擎",
+                "inherited": False,
+                "elapsed_s": 0.0,
+                "policy": rule_order.policy,
+                "policy_cn": POLICY_CN.get(rule_order.policy, rule_order.policy),
+                "edict": rule_order.edict,
+                "attacks": [
+                    {
+                        "from_name": sess.prov_static[a.from_province_id].name,
+                        "target_name": sess.prov_static[a.target_province_id].name,
+                        "troops": a.troops,
+                        "is_naval": a.is_naval,
+                    }
+                    for a in rule_order.attacks
+                ],
+                "diplomacy": [
+                    {
+                        "action_cn": DIPLO_CN.get(d.action, d.action),
+                        "target_name": nation_name_map.get(d.target_nation_id, d.target_nation_id),
+                    }
+                    for d in rule_order.diplomacy
+                ],
+                "secret_note": None,
+                "memory": "",
+            }
+            decision_cards.append(card)
+            yield card
+            for d in card["diplomacy"]:
+                yield {"type": "live_report", "text": f"[规则] {n.name}向{d['target_name']}{d['action_cn']}！", "major": True}
+            for a in card["attacks"]:
+                yield {"type": "live_report", "text": f"[规则] {n.name}从{a['from_name']}派 {a['troops']:,} 兵{'渡海' if a['is_naval'] else ''}进攻{a['target_name']}！", "major": True}
+            continue
+
         yield {
             "type": "nation_start",
             "nation_id": n.id,

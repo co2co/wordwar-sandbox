@@ -246,6 +246,7 @@ def test_g7_bad_outputs_and_full_mocked_llm_quarter(tmp_path: Path):
     cfg_path = tmp_path / "llm.json"
     create_profile("云端B", {"model": "cloud-model-b", "base_url": "https://api.example.com/v1"}, config_path=cfg_path)
     set_entity_binding("nation:default:nation_2", {"same_llm": False, "profile": "云端B", "temperature": 0.3}, config_path=cfg_path)
+    set_entity_binding("nation:default:nation_4", {"same_llm": False, "profile": "__rule__"}, config_path=cfg_path)
     store = load_store(cfg_path)
 
     seen_calls: list[tuple[str | None, str, float | None]] = []
@@ -281,6 +282,8 @@ def test_g7_bad_outputs_and_full_mocked_llm_quarter(tmp_path: Path):
     assert report["turn"] == 1
     assert report["nation_metas"]["nation_1"]["profile"] == "默认本地"
     assert report["nation_metas"]["nation_2"]["profile"] == "云端B"
+    assert report["nation_metas"]["nation_4"]["profile"] == "【规则】"
+    assert not any(c[0] == "nation:default:nation_4" for c in seen_calls)  # Rule nation skips LLM call!
     # Callsite A always passes frequency_penalty=0.0
     monarch_calls = [c for c in seen_calls if c[0] and c[0].startswith("nation:")]
     assert all(c[2] == 0.0 for c in monarch_calls)
