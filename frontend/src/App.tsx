@@ -60,6 +60,18 @@ interface MonarchDecisionCard {
   error?: string;
 }
 
+interface SaveSlotItem {
+  sim_id: string;
+  seed: number;
+  sea_name: string;
+  current_turn: number;
+  year: number;
+  season: SeasonType;
+  alive_nations: number;
+  total_nations: number;
+  updated_at: string;
+}
+
 export const App: React.FC = () => {
   const [sim, setSim] = useState<SimulationSummary | null>(null);
   const [viewedSnap, setViewedSnap] = useState<TurnSnapshot | null>(null);
@@ -87,6 +99,8 @@ export const App: React.FC = () => {
   const [decisionCards, setDecisionCards] = useState<MonarchDecisionCard[]>([]);
   const [liveReports, setLiveReports] = useState<{ text: string; major: boolean }[]>([]);
   const [thinkingActor, setThinkingActor] = useState<{ label: string; profile: string; model: string } | null>(null);
+  const [savesOpen, setSavesOpen] = useState(false);
+  const [saveList, setSaveList] = useState<SaveSlotItem[]>([]);
 
   const simRef = useRef<SimulationSummary | null>(null);
   simRef.current = sim;
@@ -118,8 +132,77 @@ export const App: React.FC = () => {
     }
   }, [nationCount]);
 
+  const fetchSaveList = useCallback(async () => {
+    try {
+      const r = await fetch('/api/sim/saves');
+      if (!r.ok) return;
+      const d = await r.json();
+      setSaveList(d.saves || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadSaveById = useCallback(async (simId: string) => {
+    setAutoPlay(false);
+    setLoading(true);
+    setError(null);
+    try {
+      const r = await fetch(`/api/sim/saves/${encodeURIComponent(simId)}/load`, { method: 'POST' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      setSim(d.summary);
+      setViewedSnap(d.summary.latest);
+      setSeedInput(String(d.summary.seed));
+      setSelectedProvId(null);
+      setDecisionCards(d.decisions || []);
+      setLatestChronicle(d.chronicle || '');
+      setLiveReports([]);
+      setLlmFailures([]);
+      setSavesOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '读取存档失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const deleteSaveById = useCallback(async (simId: string) => {
+    try {
+      const r = await fetch(`/api/sim/saves/${encodeURIComponent(simId)}`, { method: 'DELETE' });
+      if (r.ok) {
+        const d = await r.json();
+        setSaveList(d.saves || []);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Boot: load the latest saved game at its latest turn; if no save exists, create a fresh game
   useEffect(() => {
-    void createNewSim(undefined, 7);
+    const boot = async () => {
+      setLoading(true);
+      try {
+        const r = await fetch('/api/sim/saves/latest');
+        if (r.ok) {
+          const d = await r.json();
+          if (d.found && d.summary) {
+            setSim(d.summary);
+            setViewedSnap(d.summary.latest);
+            setSeedInput(String(d.summary.seed));
+            setDecisionCards(d.decisions || []);
+            setLatestChronicle(d.chronicle || '');
+            setLoading(false);
+            return;
+          }
+        }
+      } catch {
+        // fallback to creating a new sim
+      }
+      await createNewSim(undefined, 7);
+    };
+    void boot();
   }, [createNewSim]);
 
   // Load initial LLM routing summary for nation cards & top bar
@@ -450,6 +533,13 @@ export const App: React.FC = () => {
             onClick={() => setShowRoutes((v) => !v)}
           >
             航线
+          </button>
+          <button
+            type="button"
+            className="pill-btn"
+            onClick={() => { void fetchSaveList(); setSavesOpen(true); }}
+          >
+            存档
           </button>
           <button
             type="button"
@@ -924,6 +1014,62 @@ export const App: React.FC = () => {
         onClose={() => setGovOpen(false)}
         onConfigUpdated={handleConfigUpdated}
       />
+
+      {savesOpen && (
+        <div className="modal-backdrop" onClick={() => setSavesOpen(false)}>
+          <div className="modal-panel" style={{ width: 'min(640px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <strong>推演存档管理（自动保留最近 5 次，超出自动清理）</strong>
+              <button type="button" className="icon-btn" onClick={() => setSavesOpen(false)}>×</button>
+            </div>
+            <div className="modal-body">
+              <div className="gov-section">
+                {saveList.length === 0 ? (
+                  <div className="decision-empty">暂无历史存档。</div>
+                ) : (
+                  saveList.map((s) => {
+                    const isCurrent = sim?.sim_id === s.sim_id;
+                    const ts = s.updated_at ? new Date(s.updated_at).toLocaleString('zh-CN', { hour12: false }) : '';
+                    return (
+                      <div key={s.sim_id} className={`entity-card ${isCurrent ? 'focused' : ''}`}>
+                        <div className="entity-card-head">
+                          <strong>
+                            局号 {s.sim_id} {isCurrent ? '（当前）' : ''}
+                          </strong>
+                          <span className="muted-tag">{ts}</span>
+                        </div>
+                        <div className="row-bar" style={{ justifyContent: 'space-between' }}>
+                          <span className="muted-tag">
+                            种子 {s.seed} · {s.sea_name} · 第 {s.year} 年 {SEASON_CN[s.season]} (T{s.current_turn}) · 存活 {s.alive_nations}/{s.total_nations} 国
+                          </span>
+                          <div className="row-bar">
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              disabled={isCurrent || loading}
+                              onClick={() => void loadSaveById(s.sim_id)}
+                            >
+                              {isCurrent ? '使用中' : '读取'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              disabled={isCurrent}
+                              onClick={() => void deleteSaveById(s.sim_id)}
+                            >
+                              删除
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

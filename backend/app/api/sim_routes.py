@@ -48,6 +48,46 @@ def create_simulation(req: SimulationCreateRequest) -> SimulationSummary:
     return _to_summary(sess)
 
 
+@router.get("/saves")
+def list_saved_simulations() -> dict:
+    return {"max_saves": REGISTRY.max_saves, "saves": REGISTRY.list_saves()}
+
+
+@router.get("/saves/latest")
+def get_latest_saved_simulation() -> dict:
+    sess = REGISTRY.load_latest_session()
+    if not sess:
+        return {"found": False}
+    turn = sess.latest.turn
+    return {
+        "found": True,
+        "summary": _to_summary(sess).model_dump(),
+        "decisions": sess.decision_logs.get(turn, []),
+        "chronicle": sess.chronicles.get(turn, ""),
+    }
+
+
+@router.post("/saves/{sim_id}/load")
+def load_saved_simulation(sim_id: str) -> dict:
+    sess = REGISTRY.load_session(sim_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="存档不存在")
+    turn = sess.latest.turn
+    return {
+        "summary": _to_summary(sess).model_dump(),
+        "decisions": sess.decision_logs.get(turn, []),
+        "chronicle": sess.chronicles.get(turn, ""),
+    }
+
+
+@router.delete("/saves/{sim_id}")
+def delete_saved_simulation(sim_id: str) -> dict:
+    ok = REGISTRY.delete_save(sim_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="存档不存在")
+    return {"ok": True, "saves": REGISTRY.list_saves()}
+
+
 @router.get("/{sim_id}", response_model=SimulationSummary)
 def get_simulation(sim_id: str) -> SimulationSummary:
     sess = REGISTRY.get(sim_id)
@@ -62,6 +102,7 @@ def step_simulation(sim_id: str, req: SimulationStepRequest) -> SimulationSummar
     if not sess:
         raise HTTPException(status_code=404, detail="Simulation not found")
     sess.step_quarters(steps=req.steps)
+    REGISTRY.save_session(sess)
     return _to_summary(sess)
 
 
@@ -86,6 +127,7 @@ def step_simulation_llm(sim_id: str, req: LLMStepRequest) -> dict:
         scenario_id=req.scenario_id,
         include_chronicler=req.include_chronicler,
     )
+    REGISTRY.save_session(sess)
     return {
         "summary": _to_summary(sess).model_dump(),
         "llm_report": llm_report,
@@ -105,6 +147,7 @@ def step_simulation_llm_stream(sim_id: str, req: LLMStepRequest) -> StreamingRes
             include_chronicler=req.include_chronicler,
         ):
             if ev.get("type") in ("quarter_settled", "quarter_complete"):
+                REGISTRY.save_session(sess)
                 ev = {**ev, "summary": _to_summary(sess).model_dump()}
             yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
 
@@ -138,6 +181,7 @@ def post_divine_intervention(sim_id: str, req: DivineInterventionRequest) -> dic
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     season_label = f"第{ev.year}年{SEASON_CN[ev.season]}"
     append_shared_memory(sess.sim_id, f"[{season_label}] {ev.text}")
+    REGISTRY.save_session(sess)
     return {"summary": _to_summary(sess).model_dump(), "event": ev.model_dump()}
 
 

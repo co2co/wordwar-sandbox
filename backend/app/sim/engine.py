@@ -1,10 +1,17 @@
 from __future__ import annotations
 
 from collections import deque
+from datetime import datetime, timezone
+import json
 import math
+import os
+from pathlib import Path
+import shutil
+import threading
 import uuid
 import numpy as np
 
+from ..cognitive.persona_memory import get_runtime_dir
 from ..mapgen.generator import generate_map
 from ..mapgen.schemas import MapGraph, Province
 from .schemas import (
@@ -102,6 +109,7 @@ class SimulationSession:
         self.truces: dict[tuple[str, str], int] = {}
         self.chronicles: dict[int, str] = {}
         self.decision_logs: dict[int, list[dict]] = {}
+        self.updated_at: str = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         self.history: list[TurnSnapshot] = [
             TurnSnapshot(
                 turn=0,
@@ -733,26 +741,148 @@ class SimulationSession:
             has_major_event=any(e.major for e in events),
         )
         self.history.append(snap)
+        self.updated_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         return snap
+
+    def to_save_dict(self) -> dict:
+        return {
+            "version": 1,
+            "sim_id": self.sim_id,
+            "updated_at": self.updated_at,
+            "map": self.map.model_dump(),
+            "history": [s.model_dump() for s in self.history],
+            "chronicles": {str(k): v for k, v in self.chronicles.items()},
+            "decision_logs": {str(k): v for k, v in self.decision_logs.items()},
+            "truces": [[a, b, t] for (a, b), t in self.truces.items()],
+            "private_inbox": getattr(self, "_private_inbox", {}),
+        }
+
+    @classmethod
+    def from_save_dict(cls, data: dict) -> SimulationSession:
+        m = MapGraph.model_validate(data["map"])
+        sess = cls(m, sim_id=str(data["sim_id"]))
+        sess.updated_at = str(data.get("updated_at") or datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        sess.history = [TurnSnapshot.model_validate(s) for s in data.get("history", [])] or sess.history
+        sess.chronicles = {int(k): str(v) for k, v in (data.get("chronicles") or {}).items()}
+        sess.decision_logs = {int(k): list(v) for k, v in (data.get("decision_logs") or {}).items()}
+        sess.truces = {(str(a), str(b)): int(t) for a, b, t in (data.get("truces") or [])}
+        setattr(sess, "_private_inbox", dict(data.get("private_inbox") or {}))
+        return sess
+
+
+MAX_SAVED_SESSIONS = 5
 
 
 class SimulationRegistry:
-    """Thread-safe in-memory store for active simulation sessions."""
+    """Persistent + in-memory store for simulation sessions with automatic 5-save rolling retention."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_saves: int = MAX_SAVED_SESSIONS) -> None:
         self._sessions: dict[str, SimulationSession] = {}
+        self._lock = threading.RLock()
+        self.max_saves = max_saves
+
+    def _saves_root(self) -> Path:
+        return get_runtime_dir() / "saves"
+
+    def _session_file(self, sim_id: str) -> Path:
+        return self._saves_root() / sim_id / "session.json"
+
+    def save_session(self, sess: SimulationSession) -> None:
+        with self._lock:
+            sess.updated_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+            self._sessions[sess.sim_id] = sess
+            path = self._session_file(sess.sim_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(sess.to_save_dict(), ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+            self.prune_old_saves()
+
+    def prune_old_saves(self) -> None:
+        with self._lock:
+            saves = self.list_saves()
+            if len(saves) <= self.max_saves:
+                return
+            for old in saves[self.max_saves :]:
+                old_id = old["sim_id"]
+                self._sessions.pop(old_id, None)
+                old_dir = self._saves_root() / old_id
+                if old_dir.exists():
+                    shutil.rmtree(old_dir, ignore_errors=True)
+
+    def list_saves(self) -> list[dict]:
+        with self._lock:
+            root = self._saves_root()
+            if not root.exists():
+                return []
+            items: list[dict] = []
+            for p in root.glob("*/session.json"):
+                try:
+                    raw = json.loads(p.read_text(encoding="utf-8"))
+                    hist = raw.get("history") or []
+                    latest = hist[-1] if hist else {}
+                    nations = latest.get("nations") or []
+                    items.append({
+                        "sim_id": str(raw.get("sim_id") or p.parent.name),
+                        "seed": int((raw.get("map") or {}).get("seed", 0)),
+                        "sea_name": str((raw.get("map") or {}).get("sea_name", "")),
+                        "current_turn": int(latest.get("turn", 0)),
+                        "year": int(latest.get("year", 1)),
+                        "season": str(latest.get("season", "spring")),
+                        "alive_nations": sum(1 for n in nations if n.get("is_alive", True)),
+                        "total_nations": len(nations),
+                        "updated_at": str(raw.get("updated_at") or ""),
+                    })
+                except Exception:
+                    continue
+            items.sort(key=lambda x: x["updated_at"], reverse=True)
+            return items
+
+    def load_session(self, sim_id: str) -> SimulationSession | None:
+        with self._lock:
+            if sim_id in self._sessions:
+                return self._sessions[sim_id]
+            path = self._session_file(sim_id)
+            if not path.exists():
+                return None
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                sess = SimulationSession.from_save_dict(raw)
+                self._sessions[sess.sim_id] = sess
+                return sess
+            except Exception:
+                return None
+
+    def load_latest_session(self) -> SimulationSession | None:
+        with self._lock:
+            saves = self.list_saves()
+            for item in saves:
+                sess = self.load_session(item["sim_id"])
+                if sess is not None:
+                    return sess
+            return None
+
+    def delete_save(self, sim_id: str) -> bool:
+        with self._lock:
+            existed = sim_id in self._sessions
+            self._sessions.pop(sim_id, None)
+            save_dir = self._saves_root() / sim_id
+            if save_dir.exists():
+                shutil.rmtree(save_dir, ignore_errors=True)
+                existed = True
+            return existed
 
     def create(self, seed: int | None = None, nation_count: int = 7) -> SimulationSession:
         m = generate_map(seed=seed, nation_count=nation_count)
         sess = SimulationSession(m)
-        self._sessions[sess.sim_id] = sess
+        self.save_session(sess)
         return sess
 
     def get(self, sim_id: str) -> SimulationSession | None:
-        return self._sessions.get(sim_id)
+        return self.load_session(sim_id)
 
     def register(self, sess: SimulationSession) -> SimulationSession:
-        self._sessions[sess.sim_id] = sess
+        self.save_session(sess)
         return sess
 
 
