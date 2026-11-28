@@ -16,20 +16,25 @@ DEFAULT_LORE_PATH = Path("runtime") / "lore_state.json"
 _LORE_LOCK = threading.RLock()
 
 DEFAULT_WRITER_PRESETS: dict[str, dict[str, str]] = {
-    "tongjian": {
-        "id": "tongjian",
-        "name": "通鉴冷峻体",
-        "content": "以《资治通鉴》般的冷峻编年笔法落笔：克制、凝练、重因果与地缘利害，少用感叹号与浮夸形容词，直书诸侯兴衰与战局转折。",
-    },
-    "yanyi": {
-        "id": "yanyi",
-        "name": "演义评书体",
-        "content": "以古典章回演义笔法落笔：节奏明快、画面感强、善用兵锋与风云意象，突出国主雄心与沙场胜负的戏剧张力，但绝不违背真实战果。",
+    "plain": {
+        "id": "plain",
+        "name": "白话战报体（默认）",
+        "content": "用清晰、流畅、一看就懂的现代大白话撰写本季度战报：像战略解说和局势复盘一样直白自然，讲清谁结盟了、谁突袭拿下了哪里、谁陷入危机，严禁使用文言文和「之乎者也、矣、遂、乃」等古文虚词。",
     },
     "geopolitics": {
         "id": "geopolitics",
-        "name": "现代地缘战报",
-        "content": "以现代战略研究所简报口吻落笔：条理清晰、直指补给线、制海权、缓冲地带与均势变化，语言冷静专业。",
+        "name": "现代地缘简报",
+        "content": "以现代战略研究所简报口吻用白话文落笔：条理清晰、直指补给线、制海权、缓冲地带与均势变化，语言冷静专业。",
+    },
+    "yanyi": {
+        "id": "yanyi",
+        "name": "白话评书体",
+        "content": "用生动带感的现代白话说书口吻讲述本季战局：节奏明快、有画面感，突出各国合纵连横与背刺翻盘的戏剧性，不用晦涩文言文。",
+    },
+    "tongjian": {
+        "id": "tongjian",
+        "name": "通鉴文言体",
+        "content": "以《资治通鉴》般的冷峻编年笔法落笔：克制、凝练、重因果与地缘利害，直书诸侯兴衰与战局转折。",
     },
 }
 
@@ -112,7 +117,7 @@ def _default_state() -> dict[str, Any]:
             "max_content_chars": 600,
             "default_depth": 4,
         },
-        "writer_voice": dict(DEFAULT_WRITER_PRESETS["tongjian"]),
+        "writer_voice": dict(DEFAULT_WRITER_PRESETS["plain"]),
     }
 
 

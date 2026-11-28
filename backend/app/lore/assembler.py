@@ -130,9 +130,9 @@ def assemble_monarch_messages(
         "- recruit_ratio 为 0.0 到 0.5 的小数。\n"
         "- diplomacy 可为空数组；每项 {\"action\":\"declare_war|propose_alliance|propose_peace|demand_vassal\",\"target_nation_id\":\"...\"}。\n"
         "- attacks 可为空数组（最多 2 路）；每项 {\"from_province_id\":\"...\",\"target_province_id\":\"...\",\"troops\":整数,\"is_naval\":布尔}，必须来自合法候选。\n"
-        "- edict 必填，30 字以内的本季诏书（体现本国口吻）。\n"
-        "- secret_note 可选，给某一国的私密密信 {\"to\":\"nation_id\",\"text\":\"...\"} 或 null。\n"
-        "- memory 必填，用 1 句话主观记下本季最值得记入本国账本的盘算、忌惮或恩怨（供下季回忆）。\n"
+        "- edict 必填，30 字以内的本季公开表态/命令，请用自然直白的现代白话文（不要写文言文），同时体现本国性格。\n"
+        "- secret_note 可选，给某一国的私密密信 {\"to\":\"nation_id\",\"text\":\"...\"} 或 null，用直白现代白话文书写。\n"
+        "- memory 必填，用 1 句大白话主观记下本季最值得记入本国账本的盘算、忌惮或恩怨（供下季回忆）。\n"
         "只输出一行严格 JSON，不要代码块、不要解释：\n"
         "{\"policy\":\"farm\",\"recruit_ratio\":0.25,\"diplomacy\":[],\"attacks\":[],\"edict\":\"...\",\"secret_note\":null,\"memory\":\"...\"}"
     )
@@ -200,7 +200,8 @@ def assemble_chronicler_messages(
         "你的回复就是本季度的《沧澜编年史》正文（120–240 字）：\n"
         "1. 禁止前言、标题套话、规则复述或自我总结；\n"
         "2. 严格依据下方已发生的真实结算事实书写，绝不凭空捏造未发生的攻城或灭国；\n"
-        "3. 直接输出编年史正文，写完即止。"
+        "3. 除非上方执笔人设明确要求文言文，否则一律使用清晰易懂的现代白话文；\n"
+        "4. 直接输出正文，写完即止。"
     )
 
     user_parts = [f"【第 {year} 年 · {season_cn} 已发生真实大事】\n{facts_text}"]
