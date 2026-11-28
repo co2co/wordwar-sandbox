@@ -832,10 +832,19 @@ export const App: React.FC = () => {
                         <div className="nation-row">
                           <strong>{n.name}</strong>
                           <div className="nation-badges">
-                            {routeMeta && !routeMeta.inherited && (
-                              <span className="llm-indep-badge" title={`独立档案：${routeMeta.profile} (${routeMeta.model})`}>
-                                {routeMeta.profile}
-                              </span>
+                            {routeMeta && (
+                              routeMeta.profile === '【规则】' ? (
+                                <span className="llm-rule-badge" title="由系统内置规则引擎控制">
+                                  【规则】
+                                </span>
+                              ) : (
+                                <span
+                                  className="llm-active-badge"
+                                  title={`LLM 控制 · 档案：${routeMeta.profile} · 模型：${routeMeta.model}（${routeMeta.inherited ? '继承主LLM' : '独立档案'}）`}
+                                >
+                                  {routeMeta.model || routeMeta.profile}
+                                </span>
+                              )
                             )}
                             <span className={`tier-badge tier-${n.tier}`}>
                               {n.is_alive === false ? '已亡国' : TIER_CN[n.tier]}
