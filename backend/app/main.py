@@ -12,7 +12,7 @@ from .api.sim_routes import router as sim_router
 
 app = FastAPI(
     title="沧澜域 · LLM 国战沙盘推演 API",
-    version="0.4.0",
+    version="1.0.0",
 )
 
 app.add_middleware(
