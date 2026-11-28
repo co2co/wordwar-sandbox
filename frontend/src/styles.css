@@ -949,3 +949,38 @@ body,
   border-top: 1px dashed rgba(112, 92, 66, 0.2);
   padding-top: 3px;
 }
+
+.nation-traits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 3px;
+}
+
+.trait-law {
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(182, 118, 36, 0.16);
+  color: #7c4b0e;
+  font-weight: 500;
+}
+
+.trait-bld {
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(42, 116, 108, 0.16);
+  color: #1c5851;
+  font-weight: 500;
+}
+
+.delta-pos {
+  color: #266b43;
+  font-weight: 600;
+}
+
+.delta-neg {
+  color: #b42b23;
+  font-weight: 600;
+}

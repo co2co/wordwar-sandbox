@@ -44,6 +44,64 @@ POLICY_CN: dict[PolicyType, str] = {
     "trade": "港口贸易",
 }
 
+# 3 mutually exclusive strategic law pairs (6 total) — concise frostgov-inspired trade-offs
+LAWS_CATALOG: dict[str, dict] = {
+    "conscription": {
+        "name": "全民兵役",
+        "excl": "elite_army",
+        "desc": "征兵量+40%，但每季动荡+3、粮产-12%",
+    },
+    "elite_army": {
+        "name": "精锐募兵",
+        "excl": "conscription",
+        "desc": "全军战力+15%，但军费维护+25%",
+    },
+    "agrarian_focus": {
+        "name": "重农屯田",
+        "excl": "maritime_trade",
+        "desc": "粮产+25%、每季动荡-2，但金币税收-12%",
+    },
+    "maritime_trade": {
+        "name": "海贸重商",
+        "excl": "agrarian_focus",
+        "desc": "港口金币+35%、跨海战力+12%，但陆地防守-10%",
+    },
+    "iron_rule": {
+        "name": "严刑集权",
+        "excl": "light_tax",
+        "desc": "每季控制力+4，但每季动荡+3",
+    },
+    "light_tax": {
+        "name": "轻徭减负",
+        "excl": "iron_rule",
+        "desc": "每季动荡-4，但金币税收-15%",
+    },
+}
+
+# 4 national-level permanent strategic buildings (1 per nation, clear long-term differentiation)
+BUILDINGS_CATALOG: dict[str, dict] = {
+    "granary": {
+        "name": "大粮仓",
+        "cost": 650,
+        "desc": "全国粮产+25%，旱灾减半（造价650钱）",
+    },
+    "armory": {
+        "name": "兵工坊",
+        "cost": 800,
+        "desc": "全军战力+15%，征兵费用-15%（造价800钱）",
+    },
+    "shipyard": {
+        "name": "深水船坞",
+        "cost": 750,
+        "desc": "抵消跨海登陆惩罚，港口商税+25%（造价750钱）",
+    },
+    "relay_station": {
+        "name": "枢密驿站",
+        "cost": 700,
+        "desc": "疆域过大时控制力衰减减半，每季控制力+2（造价700钱）",
+    },
+}
+
 TERRAIN_DEF_BONUS = {
     "plains": 1.00,
     "hills": 1.22,
@@ -320,12 +378,35 @@ class SimulationSession:
                         })
 
         alive_others = [n.id for n in snap.nations if n.is_alive and n.id != nation_id]
+        nation_obj = next((n for n in snap.nations if n.id == nation_id), None)
+        curr_laws = set(nation_obj.laws) if nation_obj else set()
+        curr_blds = set(nation_obj.buildings) if nation_obj else set()
+        treasury = nation_obj.treasury if nation_obj else 0
+
+        can_enact = [
+            f"{lid}({info['name']}:{info['desc']})"
+            for lid, info in LAWS_CATALOG.items()
+            if lid not in curr_laws
+        ]
+        can_repeal = [f"{lid}({LAWS_CATALOG[lid]['name']})" for lid in curr_laws if lid in LAWS_CATALOG]
+        can_build = [
+            f"{bid}({info['name']}:{info['desc']})"
+            for bid, info in BUILDINGS_CATALOG.items()
+            if bid not in curr_blds and treasury >= info["cost"]
+        ]
+
         return {
             "owned_provinces": owned_ids,
             "land_targets": land_targets,
             "naval_targets": naval_targets,
             "diplomatic_targets": alive_others,
             "policies": list(POLICY_CN.keys()),
+            "can_enact_laws": [lid for lid in LAWS_CATALOG if lid not in curr_laws],
+            "can_repeal_laws": [lid for lid in curr_laws if lid in LAWS_CATALOG],
+            "can_build": [bid for bid, info in BUILDINGS_CATALOG.items() if bid not in curr_blds and treasury >= info["cost"]],
+            "law_hints": can_enact,
+            "repeal_hints": can_repeal,
+            "build_hints": can_build,
         }
 
     def mock_decide(self, snap: TurnSnapshot, nation: NationSnapshot, candidates: dict, rng: np.random.Generator) -> NationOrder:
@@ -442,12 +523,38 @@ class SimulationSession:
         else:
             edict += "，先守住现有地盘看情况。"
 
+        # 4. Rule AI optional law enactment & strategic building
+        enact_law: str | None = None
+        repeal_law: str | None = None
+        build_choice: str | None = None
+
+        if len(nation.laws) < 2 and rng.random() < 0.35:
+            if nation.archetype in ("东海海权岛国", "沿海商贸半岛") and "maritime_trade" in candidates["can_enact_laws"]:
+                enact_law = "maritime_trade"
+            elif nation.tier == "strong" and "conscription" in candidates["can_enact_laws"] and nation.unrest < 30:
+                enact_law = "conscription"
+            elif "agrarian_focus" in candidates["can_enact_laws"]:
+                enact_law = "agrarian_focus"
+        elif nation.unrest >= 45 and "conscription" in nation.laws:
+            repeal_law = "conscription"
+
+        if candidates["can_build"] and nation.treasury >= 950 and rng.random() < 0.45:
+            if nation.archetype in ("东海海权岛国", "沿海商贸半岛") and "shipyard" in candidates["can_build"]:
+                build_choice = "shipyard"
+            elif "armory" in candidates["can_build"] and nation.tier == "strong":
+                build_choice = "armory"
+            else:
+                build_choice = candidates["can_build"][0]
+
         return NationOrder(
             nation_id=nation.id,
             policy=policy,
             recruit_ratio=recruit_ratio,
             diplomacy=diplo_actions,
             attacks=attacks,
+            enact_law=enact_law,
+            repeal_law=repeal_law,
+            build=build_choice,
             edict=edict,
         )
 
@@ -545,6 +652,47 @@ class SimulationSession:
                 n.is_alive = False
                 continue
 
+            # 2.5 Enact / Repeal Law & Construct Strategic Building
+            if order.repeal_law and order.repeal_law in n.laws and order.repeal_law in LAWS_CATALOG:
+                n.laws.remove(order.repeal_law)
+                for pid in owned:
+                    provs[pid].unrest = min(95, provs[pid].unrest + 3)
+                events.append(SimEvent(
+                    turn=next_turn, year=next_year, season=next_season, kind="policy",
+                    text=f"{n.name}废止了「{LAWS_CATALOG[order.repeal_law]['name']}」法典。",
+                    nation_ids=[n.id], major=False,
+                ))
+
+            if order.enact_law and order.enact_law in LAWS_CATALOG and order.enact_law not in n.laws:
+                info = LAWS_CATALOG[order.enact_law]
+                excl_id = info.get("excl")
+                if excl_id and excl_id in n.laws:
+                    n.laws.remove(excl_id)
+                    for pid in owned:
+                        provs[pid].unrest = min(95, provs[pid].unrest + 4)
+                n.laws.append(order.enact_law)
+                events.append(SimEvent(
+                    turn=next_turn, year=next_year, season=next_season, kind="policy",
+                    text=f"{n.name}颁布新法典「{info['name']}」（{info['desc']}）！",
+                    nation_ids=[n.id], major=True,
+                ))
+
+            if order.build and order.build in BUILDINGS_CATALOG and order.build not in n.buildings:
+                binfo = BUILDINGS_CATALOG[order.build]
+                if n.treasury >= binfo["cost"]:
+                    n.treasury -= binfo["cost"]
+                    n.buildings.append(order.build)
+                    events.append(SimEvent(
+                        turn=next_turn, year=next_year, season=next_season, kind="policy",
+                        text=f"{n.name}耗资 {binfo['cost']} 建成战略基建「{binfo['name']}」！",
+                        nation_ids=[n.id], major=True,
+                    ))
+
+            law_set = set(n.laws)
+            bld_set = set(n.buildings)
+            prev_treasury = n.treasury
+            prev_food = n.food
+
             gold_in = 0.0
             food_in = 0.0
             for pid in owned:
@@ -555,6 +703,28 @@ class SimulationSession:
                 f_y = ps.food_yield * (1.0 + pd.development / 150.0) * eff * food_mult
                 if ps.is_port:
                     g_y *= trade_mult
+                    if "maritime_trade" in law_set:
+                        g_y *= 1.35
+                    if "shipyard" in bld_set:
+                        g_y *= 1.25
+                if "agrarian_focus" in law_set:
+                    f_y *= 1.25
+                    g_y *= 0.88
+                    pd.unrest = max(0, pd.unrest - 2)
+                if "conscription" in law_set:
+                    f_y *= 0.88
+                    pd.unrest = min(95, pd.unrest + 3)
+                if "iron_rule" in law_set:
+                    pd.control = min(98, pd.control + 4)
+                    pd.unrest = min(95, pd.unrest + 3)
+                if "light_tax" in law_set:
+                    g_y *= 0.85
+                    pd.unrest = max(0, pd.unrest - 4)
+                if "granary" in bld_set:
+                    f_y *= 1.25
+                if "relay_station" in bld_set:
+                    pd.control = min(98, pd.control + 2)
+
                 if order.policy == "tax":
                     g_y *= 1.25
                     pd.unrest = min(95, pd.unrest + 3)
@@ -569,19 +739,22 @@ class SimulationSession:
                 elif order.policy == "fortify":
                     pd.control = min(98, pd.control + 2)
 
-                # Over-extension natural control drag for huge empires
+                # Over-extension natural control drag for huge empires (halved with relay_station)
                 if len(owned) > 8 and not pd.is_capital:
-                    pd.control = max(30, pd.control - 1)
+                    if "relay_station" not in bld_set or (next_turn % 2 == 0):
+                        pd.control = max(30, pd.control - 1)
 
                 gold_in += g_y * 4.5
                 food_in += f_y * 4.2
 
             total_garrison = sum(provs[pid].garrison for pid in owned)
-            upkeep_gold = total_garrison * 0.018
+            upkeep_gold = total_garrison * 0.018 * (1.25 if "elite_army" in law_set else 1.0)
             upkeep_food = total_garrison * 0.025 * (1.15 if next_season == "winter" else 1.0)
 
             n.treasury = max(0, int(n.treasury + gold_in - upkeep_gold))
             n.food = max(0, int(n.food + food_in - upkeep_food))
+            n.gold_delta = n.treasury - prev_treasury
+            n.food_delta = n.food - prev_food
 
             # Food shortage causes unrest & slight attrition
             if n.food == 0:
@@ -592,7 +765,12 @@ class SimulationSession:
             # Recruitment distributed toward border/capital provinces
             recruit_spend = int(n.treasury * order.recruit_ratio)
             if recruit_spend >= 40 and n.food >= 150:
-                new_troops = int(recruit_spend * (4.2 if order.policy == "recruit" else 3.2))
+                rate = 4.2 if order.policy == "recruit" else 3.2
+                if "conscription" in law_set:
+                    rate *= 1.40
+                if "armory" in bld_set:
+                    rate *= 1.18
+                new_troops = int(recruit_spend * rate)
                 n.treasury -= recruit_spend
                 # Prioritize capital & frontline provinces
                 frontline = [
@@ -647,18 +825,38 @@ class SimulationSession:
                 def_troops = dst_p.garrison
                 dst_static = self.prov_static[atk.target_province_id]
 
-                # Terrain + Season + Capital + Naval defense calculation
+                # Terrain + Season + Capital + Naval + Law & Building combat multipliers
+                atk_laws = set(attacker.laws)
+                atk_blds = set(attacker.buildings)
+                def_nat = nation_map.get(def_id) if def_id else None
+                def_laws = set(def_nat.laws) if def_nat else set()
+                def_blds = set(def_nat.buildings) if def_nat else set()
+
+                atk_mult = 1.0
+                if "elite_army" in atk_laws:
+                    atk_mult += 0.15
+                if "armory" in atk_blds:
+                    atk_mult += 0.15
+                if atk.is_naval and "maritime_trade" in atk_laws:
+                    atk_mult += 0.12
+
                 def_mult = TERRAIN_DEF_BONUS.get(dst_static.terrain, 1.0)
                 if dst_p.is_capital:
                     def_mult += 0.20
                 if next_season == "winter":
                     def_mult += 0.22
-                if atk.is_naval and next_season != "summer":
+                if atk.is_naval and next_season != "summer" and "shipyard" not in atk_blds:
                     def_mult += 0.14
                 if def_id and orders.get(def_id) and orders[def_id].policy == "fortify":
                     def_mult += 0.15
+                if "elite_army" in def_laws:
+                    def_mult += 0.15
+                if "armory" in def_blds:
+                    def_mult += 0.15
+                if not atk.is_naval and "maritime_trade" in def_laws:
+                    def_mult = max(0.85, def_mult - 0.10)
 
-                atk_power = sent * float(rng.uniform(0.92, 1.10))
+                atk_power = sent * atk_mult * float(rng.uniform(0.92, 1.10))
                 def_power = max(150.0, def_troops * def_mult * float(rng.uniform(0.92, 1.08)))
 
                 captured = atk_power > def_power

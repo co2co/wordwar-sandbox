@@ -131,11 +131,12 @@ def assemble_monarch_messages(
         "- recruit_ratio 为 0.0 到 0.5 的小数。\n"
         "- diplomacy 可为空数组；每项 {\"action\":\"declare_war|propose_alliance|propose_peace|demand_vassal\",\"target_nation_id\":\"...\"}。\n"
         "- attacks 可为空数组（最多 2 路）；每项 {\"from_province_id\":\"...\",\"target_province_id\":\"...\",\"troops\":整数,\"is_naval\":布尔}，必须来自合法候选。\n"
+        "- enact_law 可选，填 can_enact_laws 里的一个法典 ID（如 \"conscription\"）或 null；repeal_law 可选，填 can_repeal_laws 里的 ID 或 null；build 可选，填 can_build 里的一个基建 ID（如 \"armory\"）或 null。\n"
         "- edict 必填，30 字以内的本季公开表态，必须用大白话直接说清楚打算干什么（例：「先把国内动荡压下去，同时找东澜结盟防着大渊」），严禁文言文！\n"
         "- secret_note 可选，给某一国的私密密信 {\"to\":\"nation_id\",\"text\":\"...\"} 或 null，必须用现代大白话直白沟通，严禁文言文！\n"
         "- memory 必填，用 1 句现代大白话记下本季最核心的盘算、提防对象或恩怨（供下季回忆），严禁文言文！\n"
         "只输出一行严格 JSON，不要代码块、不要解释：\n"
-        "{\"policy\":\"farm\",\"recruit_ratio\":0.25,\"diplomacy\":[],\"attacks\":[],\"edict\":\"...\",\"secret_note\":null,\"memory\":\"...\"}"
+        "{\"policy\":\"farm\",\"recruit_ratio\":0.25,\"diplomacy\":[],\"attacks\":[],\"enact_law\":null,\"repeal_law\":null,\"build\":null,\"edict\":\"...\",\"secret_note\":null,\"memory\":\"...\"}"
     )
 
     messages = [

@@ -29,6 +29,9 @@ class NationOrder(BaseModel):
     recruit_ratio: float = Field(default=0.25, ge=0.0, le=0.6)
     diplomacy: list[DiplomaticAction] = Field(default_factory=list)
     attacks: list[AttackOrder] = Field(default_factory=list)
+    enact_law: str | None = None
+    repeal_law: str | None = None
+    build: str | None = None
     edict: str = ""
     memory: str = ""
 
@@ -77,6 +80,10 @@ class NationSnapshot(BaseModel):
     is_alive: bool = True
     last_policy: PolicyType = "farm"
     last_edict: str = ""
+    laws: list[str] = Field(default_factory=list)
+    buildings: list[str] = Field(default_factory=list)
+    gold_delta: int = 0
+    food_delta: int = 0
 
 
 class ProvinceDynamic(BaseModel):

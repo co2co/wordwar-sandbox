@@ -63,6 +63,10 @@ export interface Nation {
   is_alive?: boolean;
   last_policy?: string;
   last_edict?: string;
+  laws?: string[];
+  buildings?: string[];
+  gold_delta?: number;
+  food_delta?: number;
 }
 
 export interface MapEdge {

@@ -11,7 +11,7 @@ from ..cognitive.persona_memory import append_shared_memory, append_turn_memory
 from ..llm.client import LLMCallError, chat_completion, chat_completion_stream
 from ..llm.config_store import load_store, resolve_entity_config
 from ..lore.assembler import assemble_chronicler_messages, assemble_monarch_messages
-from .engine import POLICY_CN, SEASON_CN, SimulationSession
+from .engine import BUILDINGS_CATALOG, LAWS_CATALOG, POLICY_CN, SEASON_CN, SimulationSession
 from .schemas import AttackOrder, DiplomaticAction, NationOrder, PolicyType
 
 DIPLO_CN = {
@@ -162,6 +162,14 @@ def parse_monarch_order_json(
                 troops = 800
             attacks.append(AttackOrder(from_province_id=src, target_province_id=dst, troops=troops, is_naval=is_naval))
 
+    # Optional: enact_law / repeal_law / build (strictly validated against closed-set candidates)
+    valid_enact = set(candidates.get("can_enact_laws") or [])
+    valid_repeal = set(candidates.get("can_repeal_laws") or [])
+    valid_build = set(candidates.get("can_build") or [])
+    enact_law = _normalize_enum(obj.get("enact_law"), valid_enact) if valid_enact else None
+    repeal_law = _normalize_enum(obj.get("repeal_law"), valid_repeal) if valid_repeal else None
+    build_choice = _normalize_enum(obj.get("build"), valid_build) if valid_build else None
+
     # Optional: secret_note (must target a valid diplomatic nation)
     secret_note: dict[str, str] | None = None
     sn_raw = obj.get("secret_note")
@@ -181,6 +189,9 @@ def parse_monarch_order_json(
         recruit_ratio=recruit_ratio,
         diplomacy=diplomacy,
         attacks=attacks,
+        enact_law=enact_law,
+        repeal_law=repeal_law,
+        build=build_choice,
         edict=edict,
         memory=memory_note,
     )
@@ -203,10 +214,13 @@ def _build_nation_brief(sess: SimulationSession, nation_id: str) -> str:
         for oid, rel in diplo.items()
         if oid in nation_by_id and nation_by_id[oid].is_alive
     ]
+    laws_str = "、".join(LAWS_CATALOG[lid]["name"] for lid in nation.laws if lid in LAWS_CATALOG) or "暂无"
+    blds_str = "、".join(BUILDINGS_CATALOG[bid]["name"] for bid in nation.buildings if bid in BUILDINGS_CATALOG) or "暂无"
     return (
         f"当前时间：第 {snap.year} 年 · {SEASON_CN[snap.season]}（第 {snap.turn} 季）\n"
         f"本国：{nation.name}（{nation.archetype}）| 领土 {nation.province_count} 郡 | 总兵力 {nation.manpower} | "
-        f"国库 {nation.treasury} | 粮仓 {nation.food} | 平均控制力 {nation.control}% | 动荡度 {nation.unrest}%\n"
+        f"国库 {nation.treasury}（上季{nation.gold_delta:+d}） | 粮仓 {nation.food}（上季{nation.food_delta:+d}） | 平均控制力 {nation.control}% | 动荡度 {nation.unrest}%\n"
+        f"已生效法典：{laws_str} | 已建成战略基建：{blds_str}\n"
         f"本国郡县：{'；'.join(prov_lines)}\n"
         f"外交态势：{'；'.join(diplo_lines) or '暂无'}\n"
     )
@@ -265,6 +279,9 @@ def iter_llm_quarter_events(
                 "elapsed_s": 0.0,
                 "policy": rule_order.policy,
                 "policy_cn": POLICY_CN.get(rule_order.policy, rule_order.policy),
+                "enact_law_cn": LAWS_CATALOG[rule_order.enact_law]["name"] if rule_order.enact_law in LAWS_CATALOG else None,
+                "repeal_law_cn": LAWS_CATALOG[rule_order.repeal_law]["name"] if rule_order.repeal_law in LAWS_CATALOG else None,
+                "build_cn": BUILDINGS_CATALOG[rule_order.build]["name"] if rule_order.build in BUILDINGS_CATALOG else None,
                 "edict": rule_order.edict,
                 "attacks": [
                     {
@@ -372,6 +389,9 @@ def iter_llm_quarter_events(
                 "elapsed_s": elapsed_s,
                 "policy": parsed_order.policy,
                 "policy_cn": POLICY_CN.get(parsed_order.policy, parsed_order.policy),
+                "enact_law_cn": LAWS_CATALOG[parsed_order.enact_law]["name"] if parsed_order.enact_law in LAWS_CATALOG else None,
+                "repeal_law_cn": LAWS_CATALOG[parsed_order.repeal_law]["name"] if parsed_order.repeal_law in LAWS_CATALOG else None,
+                "build_cn": BUILDINGS_CATALOG[parsed_order.build]["name"] if parsed_order.build in BUILDINGS_CATALOG else None,
                 "edict": parsed_order.edict,
                 "attacks": [
                     {
@@ -399,7 +419,11 @@ def iter_llm_quarter_events(
             decision_cards.append(card)
             yield card
 
-            # Immediately stream readable live battle/diplomacy report lines into the left feed
+            # Immediately stream readable live battle/diplomacy/law/build report lines into the left feed
+            if card.get("enact_law_cn"):
+                yield {"type": "live_report", "text": f"[实时] {n.name}颁布新法典「{card['enact_law_cn']}」！", "major": True}
+            if card.get("build_cn"):
+                yield {"type": "live_report", "text": f"[实时] {n.name}启动建设战略基建「{card['build_cn']}」！", "major": True}
             for d in card["diplomacy"]:
                 yield {
                     "type": "live_report",

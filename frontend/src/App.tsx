@@ -41,6 +41,22 @@ const TIER_CN: Record<string, string> = {
   weak: '弱国',
 };
 
+const LAW_CN: Record<string, string> = {
+  conscription: '全民兵役',
+  elite_army: '精锐募兵',
+  agrarian_focus: '重农屯田',
+  maritime_trade: '海贸重商',
+  iron_rule: '严刑集权',
+  light_tax: '轻徭减负',
+};
+
+const BLD_CN: Record<string, string> = {
+  granary: '大粮仓',
+  armory: '兵工坊',
+  shipyard: '深水船坞',
+  relay_station: '枢密驿站',
+};
+
 interface MonarchDecisionCard {
   type: 'nation_done' | 'nation_error';
   nation_id: string;
@@ -52,6 +68,9 @@ interface MonarchDecisionCard {
   inherited?: boolean;
   elapsed_s: number;
   policy_cn?: string;
+  enact_law_cn?: string | null;
+  repeal_law_cn?: string | null;
+  build_cn?: string | null;
   edict?: string;
   attacks?: { from_name: string; target_name: string; troops: number; is_naval: boolean }[];
   diplomacy?: { action_cn: string; target_name: string }[];
@@ -837,8 +856,24 @@ export const App: React.FC = () => {
                           </div>
                         </div>
                         <div className="nation-sub">
-                          {n.province_count} 郡 · 兵 {n.manpower.toLocaleString()} · 钱 {n.treasury} · 粮 {n.food}
+                          {n.province_count} 郡 · 兵 {n.manpower.toLocaleString()} · 钱 {n.treasury}
+                          {typeof n.gold_delta === 'number' && n.gold_delta !== 0 && (
+                            <span className={n.gold_delta > 0 ? 'delta-pos' : 'delta-neg'}>
+                              ({n.gold_delta > 0 ? `+${n.gold_delta}` : n.gold_delta})
+                            </span>
+                          )}{' '}
+                          · 粮 {n.food}
                         </div>
+                        {((n.laws && n.laws.length > 0) || (n.buildings && n.buildings.length > 0)) && (
+                          <div className="nation-traits">
+                            {n.laws?.map((lid) => (
+                              <span key={lid} className="trait-law">{LAW_CN[lid] ?? lid}</span>
+                            ))}
+                            {n.buildings?.map((bid) => (
+                              <span key={bid} className="trait-bld">{BLD_CN[bid] ?? bid}</span>
+                            ))}
+                          </div>
+                        )}
                         {n.last_edict && n.is_alive !== false && (
                           <div className="nation-edict">{n.last_edict}</div>
                         )}
@@ -912,6 +947,9 @@ export const App: React.FC = () => {
                     <div className="dec-line">
                       <span className="dec-tag">国策</span>
                       <strong>{c.policy_cn}</strong>
+                      {c.enact_law_cn && <span className="trait-law">立法:{c.enact_law_cn}</span>}
+                      {c.repeal_law_cn && <span className="dec-tag">废法:{c.repeal_law_cn}</span>}
+                      {c.build_cn && <span className="trait-bld">建造:{c.build_cn}</span>}
                     </div>
                     {c.edict && (
                       <div className="dec-edict">「{c.edict}」</div>
