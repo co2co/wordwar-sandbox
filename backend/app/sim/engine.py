@@ -433,10 +433,14 @@ class SimulationSession:
         wars = [oid for oid, rel in diplo.items() if rel == "war" and nation_by_id[oid].is_alive]
         allies = [oid for oid, rel in diplo.items() if rel == "allied" and nation_by_id[oid].is_alive]
 
-        # Seek peace if exhausted or fighting 2+ wars
-        if len(wars) >= 2 or (wars and (nation.unrest >= 48 or nation.manpower < 3500)):
-            weakest_enemy = min(wars, key=lambda oid: nation_by_id[oid].manpower)
-            diplo_actions.append(DiplomaticAction(action="propose_peace", target_nation_id=weakest_enemy))
+        # Seek peace if exhausted or fighting 2+ wars (prioritize strongest enemy to relieve pressure)
+        is_exhausted = nation.unrest >= 48 or nation.manpower < 3500
+        peace_targets: set[str] = set()
+        ally_targets: set[str] = set()
+        if len(wars) >= 2 or (wars and is_exhausted):
+            strongest_enemy = max(wars, key=lambda oid: nation_by_id[oid].manpower)
+            diplo_actions.append(DiplomaticAction(action="propose_peace", target_nation_id=strongest_enemy))
+            peace_targets.add(strongest_enemy)
 
         # Seek alliance if weak or threatened
         if len(allies) == 0 and nation.tier in ("weak", "medium") and rng.random() < 0.28:
@@ -444,6 +448,7 @@ class SimulationSession:
             if cands:
                 ally_pick = max(cands, key=lambda oid: nation_by_id[oid].manpower)
                 diplo_actions.append(DiplomaticAction(action="propose_alliance", target_nation_id=ally_pick))
+                ally_targets.add(ally_pick)
 
         # 3. Expansion / Attack selection
         attacks: list[AttackOrder] = []
@@ -453,11 +458,16 @@ class SimulationSession:
             (t, True) for t in candidates["naval_targets"]
         ]
 
-        # Filter out allies & truced nations & overlord/vassal
+        # Filter out allies, truced nations, overlord/vassal, and nations we are proposing peace/alliance to this turn
+        no_attack_nations = peace_targets | ally_targets
         valid_targets = []
         for t, is_naval in all_targets:
             owner = t["owner"]
             if owner is not None:
+                if owner in no_attack_nations:
+                    continue
+                if is_exhausted:
+                    continue
                 rel = diplo.get(owner, "neutral")
                 if rel in ("allied", "truce", "vassal", "overlord"):
                     continue
@@ -484,17 +494,21 @@ class SimulationSession:
                 score -= 3.5
             return score + float(rng.uniform(-1.5, 1.5))
 
-        valid_targets.sort(key=target_score, reverse=True)
+        scored_targets = sorted(
+            ((target_score(item), item) for item in valid_targets),
+            key=lambda pair: pair[0],
+            reverse=True,
+        )
         used_from: set[str] = set()
         used_to: set[str] = set()
 
         max_attacks = 2 if nation.tier == "strong" else 1
-        for t, is_naval in valid_targets:
+        for score, (t, is_naval) in scored_targets:
             if len(attacks) >= max_attacks:
                 break
             if t["from"] in used_from or t["target"] in used_to:
                 continue
-            if target_score((t, is_naval)) < 7.5:
+            if score < 7.5:
                 continue
             from_g = snap.provinces[t["from"]].garrison
             send_troops = int(from_g * 0.62)
@@ -880,12 +894,17 @@ class SimulationSession:
                 if not src_p or not dst_p or src_p.owner_id != nid or dst_p.owner_id == nid:
                     continue
 
+                def_id = dst_p.owner_id
+                if def_id is not None:
+                    curr_rel = diplo.get(nid, {}).get(def_id, "neutral")
+                    if curr_rel in ("truce", "allied", "vassal", "overlord"):
+                        continue
+
                 sent = min(atk.troops, max(0, src_p.garrison - 300))
                 if sent < 300:
                     continue
                 src_p.garrison -= sent
 
-                def_id = dst_p.owner_id
                 def_troops = dst_p.garrison
                 dst_static = self.prov_static[atk.target_province_id]
 

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
+import numpy as np
 
 from backend.app.main import app
 from backend.app.mapgen.generator import generate_map
 from backend.app.sim.engine import SimulationSession
+from backend.app.sim.schemas import AttackOrder, DiplomaticAction, NationOrder
 
 
 def test_simulation_40_quarters_evolution_and_invariants():
@@ -69,3 +71,125 @@ def test_simulation_api_step_replay_and_fork():
     r_orig = client.get(f"/api/sim/{sim_id}")
     assert r_orig.status_code == 200
     assert r_orig.json()["current_turn"] == 8
+
+
+def test_mock_decide_peace_targets_strongest_and_no_attack_on_peace_target():
+    m = generate_map(seed=634566, nation_count=7)
+    sess = SimulationSession(m)
+    snap = sess.latest.model_copy(deep=True)
+
+    # Pick a nation with at least 2 neighboring nations
+    actor = None
+    neighbor_nations: list[str] = []
+    for n in snap.nations:
+        cands = sess.build_candidates(snap, n.id)
+        owners = []
+        for t in cands["land_targets"] + cands["naval_targets"]:
+            o = t["owner"]
+            if o is not None and o != n.id and o not in owners:
+                owners.append(o)
+        if len(owners) >= 2:
+            actor = n
+            neighbor_nations = owners[:2]
+            break
+    assert actor is not None and len(neighbor_nations) == 2
+
+    strong_id, weak_id = neighbor_nations[0], neighbor_nations[1]
+    nation_by_id = {n.id: n for n in snap.nations}
+    nation_by_id[strong_id].manpower = 15000
+    nation_by_id[weak_id].manpower = 4000
+    actor.unrest = 10
+    actor.manpower = 10000
+
+    # Set actor at war with both neighbors
+    snap.diplomacy[actor.id][strong_id] = "war"
+    snap.diplomacy[strong_id][actor.id] = "war"
+    snap.diplomacy[actor.id][weak_id] = "war"
+    snap.diplomacy[weak_id][actor.id] = "war"
+
+    # Boost actor garrisons so attacks are tempting against both
+    for pid, pd in snap.provinces.items():
+        if pd.owner_id == actor.id:
+            pd.garrison = 3000
+        elif pd.owner_id in (strong_id, weak_id):
+            pd.garrison = 400
+
+    cands = sess.build_candidates(snap, actor.id)
+    order = sess.mock_decide(snap, actor, cands, np.random.default_rng(42))
+
+    peace_targets = [d.target_nation_id for d in order.diplomacy if d.action == "propose_peace"]
+    assert peace_targets == [strong_id], f"Expected peace with strongest enemy {strong_id}, got {peace_targets}"
+    attacked_owners = {snap.provinces[a.target_province_id].owner_id for a in order.attacks}
+    assert strong_id not in attacked_owners, "Should not attack a nation we proposed peace to in the same turn"
+
+    # Exhausted nation (high unrest) should not launch offensive attacks against any nation
+    actor.unrest = 55
+    order_exhausted = sess.mock_decide(snap, actor, cands, np.random.default_rng(42))
+    exhausted_attacked_owners = {
+        snap.provinces[a.target_province_id].owner_id
+        for a in order_exhausted.attacks
+        if snap.provinces[a.target_province_id].owner_id is not None
+    }
+    assert not exhausted_attacked_owners, f"Exhausted nation should not attack other nations: {exhausted_attacked_owners}"
+
+
+def test_combat_phase_blocks_attacks_after_same_turn_truce():
+    m = generate_map(seed=634566, nation_count=7)
+    sess = SimulationSession(m)
+    snap = sess.latest
+
+    # Find an adjacent province pair owned by two different nations
+    pair = None
+    for pid, pd in snap.provinces.items():
+        if pd.owner_id is None:
+            continue
+        for nb in sess.prov_static[pid].neighbors:
+            nb_dyn = snap.provinces.get(nb)
+            if nb_dyn and nb_dyn.owner_id and nb_dyn.owner_id != pd.owner_id:
+                pair = (pid, pd.owner_id, nb, nb_dyn.owner_id)
+                break
+        if pair:
+            break
+    assert pair is not None
+    src_pid, n1_id, dst_pid, n2_id = pair
+
+    # Put n1 and n2 at war, make n2 eager to accept peace (high unrest & lower manpower)
+    snap.diplomacy[n1_id][n2_id] = "war"
+    snap.diplomacy[n2_id][n1_id] = "war"
+    snap.provinces[src_pid].garrison = 4000
+    snap.provinces[dst_pid].garrison = 500
+    for n in snap.nations:
+        if n.id == n1_id:
+            n.manpower = 12000
+        elif n.id == n2_id:
+            n.manpower = 2000
+            n.unrest = 60
+
+    # Try stepping with n1 both proposing peace and attacking n2 in the same turn
+    orders_override = {
+        n1_id: NationOrder(
+            nation_id=n1_id,
+            policy="fortify",
+            diplomacy=[DiplomaticAction(action="propose_peace", target_nation_id=n2_id)],
+            attacks=[AttackOrder(from_province_id=src_pid, target_province_id=dst_pid, troops=2000, is_naval=False)],
+            edict="测试停战拦截",
+        ),
+        n2_id: NationOrder(
+            nation_id=n2_id,
+            policy="fortify",
+            diplomacy=[],
+            attacks=[AttackOrder(from_province_id=dst_pid, target_province_id=src_pid, troops=400, is_naval=False)],
+            edict="测试停战拦截",
+        ),
+    }
+
+    # Ensure peace is accepted in this seed (accept_p = 0.55 + 0.20 = 0.75, verify truce occurred)
+    next_snap = sess.step_one_quarter(orders_override=orders_override)
+    assert next_snap.diplomacy[n1_id][n2_id] == "truce"
+    pair_battles = [
+        b for b in next_snap.battles
+        if {b.attacker_id, b.defender_id} == {n1_id, n2_id}
+    ]
+    assert pair_battles == [], f"Expected no battles after same-turn truce, got {pair_battles}"
+    assert next_snap.provinces[dst_pid].owner_id == n2_id
+
