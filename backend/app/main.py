@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import mimetypes
 from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+
+mimetypes.add_type("image/webp", ".webp")
 
 from .api.cognitive_routes import router as cognitive_router
 from .api.llm_routes import router as llm_router
@@ -12,7 +15,7 @@ from .api.sim_routes import router as sim_router
 
 app = FastAPI(
     title="沧澜域 · LLM 国战沙盘推演 API",
-    version="1.0.0",
+    version="1.1.0",
 )
 
 app.add_middleware(

@@ -1,10 +1,13 @@
 :root {
   --parchment-bg: rgba(250, 245, 232, 0.94);
-  --parchment-border: rgba(112, 92, 66, 0.28);
+  --parchment-texture: url('/assets/ui/parchment_tile.webp');
+  --parchment-border: rgba(112, 92, 66, 0.30);
+  --parchment-inner-glow: inset 0 1px 0 rgba(255, 253, 246, 0.72), inset 0 0 24px rgba(138, 108, 66, 0.08);
   --ink-primary: #2d231a;
   --ink-muted: #6b5b49;
   --accent-crimson: #9c3d1e;
   --accent-teal: #35666e;
+  --accent-gold: #b88b3a;
 }
 
 * {
@@ -117,10 +120,12 @@ body,
   left: 14px;
   bottom: 62px;
   width: 304px;
-  background: var(--parchment-bg);
+  background-color: var(--parchment-bg);
+  background-image: linear-gradient(180deg, rgba(250, 245, 232, 0.88), rgba(246, 238, 220, 0.92)), var(--parchment-texture);
+  background-size: auto, 256px 256px;
   border: 1px solid var(--parchment-border);
   border-radius: 12px;
-  box-shadow: 0 6px 24px rgba(42, 32, 20, 0.18);
+  box-shadow: 0 8px 28px rgba(42, 32, 20, 0.20), var(--parchment-inner-glow);
   display: flex;
   flex-direction: column;
   z-index: 30;
@@ -797,10 +802,12 @@ body,
   right: 14px;
   bottom: 66px;
   width: 322px;
-  background: var(--parchment-bg);
+  background-color: var(--parchment-bg);
+  background-image: linear-gradient(180deg, rgba(250, 245, 232, 0.88), rgba(246, 238, 220, 0.92)), var(--parchment-texture);
+  background-size: auto, 256px 256px;
   border: 1px solid var(--parchment-border);
   border-radius: 12px;
-  box-shadow: 0 6px 24px rgba(42, 32, 20, 0.18);
+  box-shadow: 0 8px 28px rgba(42, 32, 20, 0.20), var(--parchment-inner-glow);
   display: flex;
   flex-direction: column;
   z-index: 24;
@@ -1005,4 +1012,170 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* === Offline ComfyUI Art Assets: Portraits, Seasonal Scrolls & Victory Banner === */
+
+.portrait-badge {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  border: 2px solid rgba(59, 46, 34, 0.35);
+  box-shadow: 0 2px 6px rgba(42, 30, 18, 0.18), inset 0 0 0 1px rgba(255, 250, 236, 0.6);
+  transition: transform 0.18s ease, filter 0.25s ease;
+}
+
+.nation-item:hover .portrait-badge {
+  transform: scale(1.06);
+}
+
+.portrait-badge.is-dead {
+  filter: grayscale(92%) brightness(78%) contrast(92%);
+}
+
+.portrait-fallback {
+  font-weight: 700;
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  color: #2b1f14;
+  user-select: none;
+  line-height: 1;
+}
+
+.portrait-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  opacity: 0;
+  transition: opacity 0.28s ease;
+}
+
+.portrait-badge.is-loaded .portrait-img {
+  opacity: 1;
+}
+
+.season-banner {
+  position: relative;
+  height: 78px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(112, 92, 66, 0.34);
+  box-shadow: 0 4px 12px rgba(42, 32, 20, 0.14);
+  flex-shrink: 0;
+  background: linear-gradient(135deg, #d7ceb2, #b9c5b4);
+}
+
+.season-banner.season-spring {
+  background: linear-gradient(135deg, #c6d4b6, #e5dfc4);
+}
+.season-banner.season-summer {
+  background: linear-gradient(135deg, #9db9bc, #d7d2b8);
+}
+.season-banner.season-autumn {
+  background: linear-gradient(135deg, #d8b584, #c9926c);
+}
+.season-banner.season-winter {
+  background: linear-gradient(135deg, #b8c2c6, #d7d8d2);
+}
+
+.season-banner-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: saturate(0.95) contrast(1.02);
+  transition: opacity 0.35s ease;
+}
+
+.season-banner-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 8px 11px;
+  background: linear-gradient(
+    180deg,
+    rgba(28, 22, 16, 0.06) 0%,
+    rgba(28, 22, 16, 0.44) 55%,
+    rgba(24, 18, 12, 0.78) 100%
+  );
+  color: #fbf5e6;
+}
+
+.season-banner-title {
+  font-size: 14px;
+  font-weight: 700;
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  letter-spacing: 0.04em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+}
+
+.season-banner-sub {
+  font-size: 10.5px;
+  color: rgba(250, 242, 222, 0.92);
+  margin-top: 2px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+.victory-banner {
+  position: relative;
+  min-height: 92px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1.5px solid var(--accent-gold);
+  box-shadow: 0 6px 18px rgba(138, 86, 26, 0.24);
+  background: linear-gradient(135deg, #8c2d19, #b88b3a);
+  flex-shrink: 0;
+}
+
+.victory-banner-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.victory-banner-overlay {
+  position: relative;
+  z-index: 1;
+  padding: 10px 12px;
+  background: linear-gradient(180deg, rgba(38, 20, 12, 0.45), rgba(32, 16, 10, 0.78));
+  color: #fff6df;
+}
+
+.victory-banner-title {
+  font-size: 15px;
+  font-weight: 700;
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  color: #f9d98c;
+  margin-bottom: 4px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+.victory-banner-text {
+  font-size: 12px;
+  line-height: 1.45;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}
+
+.chronicle-card {
+  border-color: rgba(92, 111, 115, 0.28);
+  background: linear-gradient(180deg, rgba(255, 252, 244, 0.86), rgba(244, 237, 220, 0.78));
+}
+
+.chronicle-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.card {
+  box-shadow: 0 1px 4px rgba(56, 42, 24, 0.06);
 }

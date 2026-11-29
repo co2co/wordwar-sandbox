@@ -1,3 +1,4 @@
+import { getAvatarImage, getUiImage } from '../assets/artAssets';
 import type { BattleRecord, LayerMode, MapGraph, Nation, Province, TerrainType } from '../types/map';
 
 const TERRAIN_COLORS: Record<TerrainType, string> = {
@@ -196,6 +197,89 @@ function drawBattleArrow(ctx: CanvasRenderingContext2D, b: BattleRecord) {
   ctx.restore();
 }
 
+function drawMonarchSeal(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  radius: number,
+  accentColor: string,
+) {
+  ctx.save();
+  // Soft drop shadow on parchment
+  ctx.shadowColor = 'rgba(42, 30, 18, 0.34)';
+  ctx.shadowBlur = 7;
+  ctx.shadowOffsetY = 2;
+
+  // Outer parchment medallion rim
+  ctx.beginPath();
+  ctx.arc(x, y, radius + 3.2, 0, Math.PI * 2);
+  ctx.fillStyle = '#f8f0dc';
+  ctx.fill();
+
+  ctx.shadowColor = 'transparent';
+
+  // Faction-colored ring
+  ctx.beginPath();
+  ctx.arc(x, y, radius + 2.2, 0, Math.PI * 2);
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+
+  // Clip & draw portrait (upper-center bias to keep head/face nicely framed)
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.clip();
+  const d = radius * 2;
+  ctx.drawImage(img, x - radius, y - radius, d, d);
+  ctx.restore();
+
+  // Crisp antique ink inner outline
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(59, 46, 34, 0.72)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCompassRose(ctx: CanvasRenderingContext2D, width: number, height: number) {
+  const cx = width * 0.91;
+  const cy = height * 0.84;
+  const compassImg = getUiImage('compass_rose');
+  if (compassImg) {
+    const size = Math.min(width, height) * 0.17;
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.globalAlpha = 0.78;
+    ctx.drawImage(compassImg, cx - size / 2, cy - size / 2, size, size);
+    ctx.restore();
+    return;
+  }
+
+  // Fallback minimal hand-drawn vector compass if asset missing
+  const r = 34;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = 'rgba(59, 46, 34, 0.42)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.stroke();
+  for (let i = 0; i < 4; i++) {
+    ctx.rotate(Math.PI / 2);
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 1.12);
+    ctx.lineTo(5, 0);
+    ctx.lineTo(0, 0);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(59, 46, 34, 0.5)';
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 export function renderParchmentMap(
   ctx: CanvasRenderingContext2D,
   map: MapGraph,
@@ -213,7 +297,7 @@ export function renderParchmentMap(
   const nationMap = new Map<string, Nation>(map.nations.map((n) => [n.id, n]));
   const provMap = new Map<string, Province>(map.provinces.map((p) => [p.id, p]));
 
-  // 1. Ocean parchment background
+  // 1. Ocean parchment background + seamless antique sea chart texture overlay
   const oceanGrad = ctx.createRadialGradient(
     width * 0.68,
     height * 0.5,
@@ -226,6 +310,19 @@ export function renderParchmentMap(
   oceanGrad.addColorStop(1, '#a6b7b2');
   ctx.fillStyle = oceanGrad;
   ctx.fillRect(0, 0, width, height);
+
+  const oceanTile = getUiImage('ocean_tile');
+  if (oceanTile) {
+    const pat = ctx.createPattern(oceanTile, 'repeat');
+    if (pat) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = pat;
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+    }
+  }
 
   // Subtle cartographic sea graticule
   ctx.save();
@@ -296,6 +393,25 @@ export function renderParchmentMap(
     ctx.setLineDash([4, 4]);
     ctx.stroke();
     ctx.restore();
+  }
+
+  // 4b. Seamless parchment fiber texture multiplied over landmass so colors soak into paper
+  const parchmentTile = getUiImage('parchment_tile');
+  if (parchmentTile) {
+    const landPat = ctx.createPattern(parchmentTile, 'repeat');
+    if (landPat) {
+      ctx.save();
+      ctx.beginPath();
+      for (const loop of map.coastline_loops) {
+        traceRing(ctx, loop);
+      }
+      ctx.clip();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalAlpha = 0.34;
+      ctx.fillStyle = landPat;
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+    }
   }
 
   // 5. Crisp dark ink coastlines
@@ -454,10 +570,14 @@ export function renderParchmentMap(
       ctx.fillText(prov.name, cx, cy + (prov.is_capital ? 17 : 14));
     }
 
-    // Large Nation names (alive nations only)
+    // Large Nation names + optional Monarch portrait seal (alive nations only)
     for (const nation of map.nations) {
       if (nation.is_alive === false || nation.province_count <= 0) continue;
       const [lx, ly] = nation.label_pos;
+      const avatarImg = getAvatarImage(nation.id);
+      if (avatarImg) {
+        drawMonarchSeal(ctx, avatarImg, lx, ly - 52, 17, nation.color);
+      }
       ctx.font = '700 34px "Noto Serif SC", "Kaiti SC", "STKaiti", "Songti SC", serif';
       ctx.lineWidth = 5;
       ctx.strokeStyle = 'rgba(245, 238, 218, 0.82)';
@@ -468,12 +588,31 @@ export function renderParchmentMap(
     ctx.restore();
   }
 
+  // 11b. Antique hand-drawn cartographic compass rose in open sea corner
+  drawCompassRose(ctx, width, height);
+
   // 12. Battle & March Arrows for current quarter
   if (opts.battles && opts.battles.length > 0) {
     for (const b of opts.battles) {
       drawBattleArrow(ctx, b);
     }
   }
+
+  // 13. Subtle aged parchment vignette framing the map scroll
+  ctx.save();
+  const vig = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.5,
+    Math.min(width, height) * 0.36,
+    width * 0.5,
+    height * 0.5,
+    Math.max(width, height) * 0.72,
+  );
+  vig.addColorStop(0, 'rgba(60, 44, 24, 0)');
+  vig.addColorStop(1, 'rgba(54, 40, 24, 0.16)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, width, height);
+  ctx.restore();
 }
 
 function pointInRing(x: number, y: number, ring: number[][]): boolean {

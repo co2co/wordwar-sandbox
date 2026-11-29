@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getSceneUrl, type SceneAssetKey } from './assets/artAssets';
 import { GovernanceModal, type GovTab } from './components/GovernanceModal';
 import { MapCanvas } from './components/MapCanvas';
+import { PortraitBadge } from './components/PortraitBadge';
 import type {
   LayerMode,
   MapGraph,
@@ -23,6 +25,20 @@ const SEASON_CN: Record<SeasonType, string> = {
   summer: '夏季',
   autumn: '秋季',
   winter: '冬季',
+};
+
+const SEASON_HINT: Record<SeasonType, string> = {
+  spring: '春耕水暖 · 宜修内政屯田',
+  summer: '风正帆悬 · 宜海贸跨海征伐',
+  autumn: '秋收粮足 · 宜大举用兵决战',
+  winter: '雪封险关 · 易守难攻行军耗损',
+};
+
+const SEASON_SCENE_KEY: Record<SeasonType, SceneAssetKey> = {
+  spring: 'season_spring',
+  summer: 'season_summer',
+  autumn: 'season_autumn',
+  winter: 'season_winter',
 };
 
 const TERRAIN_CN: Record<string, string> = {
@@ -634,6 +650,27 @@ export const App: React.FC = () => {
 
         {sidebarOpen && (
           <div className="sidebar-body">
+            {viewedSnap && (
+              <section className={`season-banner season-${viewedSnap.season}`}>
+                <img
+                  key={viewedSnap.season}
+                  src={getSceneUrl(SEASON_SCENE_KEY[viewedSnap.season])}
+                  alt={SEASON_CN[viewedSnap.season]}
+                  className="season-banner-img"
+                  decoding="async"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                />
+                <div className="season-banner-overlay">
+                  <div className="season-banner-title">
+                    第 {viewedSnap.year} 年 · {SEASON_CN[viewedSnap.season]}
+                  </div>
+                  <div className="season-banner-sub">{SEASON_HINT[viewedSnap.season]}</div>
+                </div>
+              </section>
+            )}
+
             <section className="card">
               <div className="card-title">开局与地图种子</div>
               <form className="gen-form" onSubmit={handleSeedSubmit}>
@@ -671,9 +708,20 @@ export const App: React.FC = () => {
             </section>
 
             {winnerBanner && (
-              <section className="card" style={{ borderColor: '#b93b32', background: 'rgba(185, 59, 50, 0.10)' }}>
-                <div className="card-title" style={{ color: '#8b231b', marginBottom: 4 }}>天下大定</div>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#6b1c15' }}>{winnerBanner}</div>
+              <section className="victory-banner">
+                <img
+                  src={getSceneUrl('hegemony_victory')}
+                  alt="天下大定"
+                  className="victory-banner-img"
+                  decoding="async"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                />
+                <div className="victory-banner-overlay">
+                  <div className="victory-banner-title">天下大定</div>
+                  <div className="victory-banner-text">{winnerBanner}</div>
+                </div>
               </section>
             )}
 
@@ -712,8 +760,19 @@ export const App: React.FC = () => {
 
             {/* Latest Chronicler Entry (BELOW Battle Reports, streams token-by-token!) */}
             {latestChronicle && (
-              <section className="card">
-                <div className="card-title">《沧澜编年史》</div>
+              <section className="card chronicle-card">
+                <div className="card-title chronicle-title">
+                  <span className="chronicle-head-left">
+                    <PortraitBadge
+                      entityId="chronicler"
+                      fallbackText="史"
+                      accentColor="#5c6f73"
+                      size={28}
+                      title="沧澜史官"
+                    />
+                    <span>《沧澜编年史》</span>
+                  </span>
+                </div>
                 <div className="chronicle-text">{latestChronicle}</div>
               </section>
             )}
@@ -825,9 +884,14 @@ export const App: React.FC = () => {
                         if (n.is_alive !== false) setSelectedProvId(n.capital_province_id);
                       }}
                     >
-                      <span className="swatch" style={{ backgroundColor: n.color }}>
-                        {n.short_name}
-                      </span>
+                      <PortraitBadge
+                        entityId={n.id}
+                        fallbackText={n.short_name}
+                        accentColor={n.color}
+                        size={40}
+                        dead={n.is_alive === false}
+                        title={`${n.name} · ${n.archetype}`}
+                      />
                       <div className="nation-info">
                         <div className="nation-row">
                           <strong>{n.name}</strong>
@@ -941,7 +1005,13 @@ export const App: React.FC = () => {
             {[...decisionCards].reverse().map((c, idx) => (
               <div key={`${c.nation_id}-${idx}`} className={`decision-card ${c.type === 'nation_error' ? 'err' : ''}`}>
                 <div className="decision-head">
-                  <span className="swatch-sm" style={{ backgroundColor: c.color }}>{c.short_name}</span>
+                  <PortraitBadge
+                    entityId={c.nation_id}
+                    fallbackText={c.short_name}
+                    accentColor={c.color}
+                    size={32}
+                    title={c.nation_name}
+                  />
                   <strong>{c.nation_name}</strong>
                   <span className="model-chip" title={`${c.profile} · ${c.model}`}>
                     {c.profile} · {c.model}

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { subscribeArtAssets } from '../assets/artAssets';
 import { findProvinceAtPoint, renderParchmentMap } from '../canvas/parchmentRenderer';
 import type { BattleRecord, LayerMode, MapGraph, Province } from '../types/map';
 
@@ -30,6 +31,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
   const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 });
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [assetVersion, setAssetVersion] = useState(0);
   const draggingRef = useRef<{ active: boolean; moved: boolean; startX: number; startY: number; origX: number; origY: number }>({
     active: false,
     moved: false,
@@ -62,6 +64,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     return () => window.removeEventListener('resize', fitToViewport);
   }, [fitToViewport]);
 
+  useEffect(() => {
+    const ids = map.nations.map((n) => n.id);
+    return subscribeArtAssets(ids, () => {
+      setAssetVersion((v) => v + 1);
+    });
+  }, [map.nations]);
+
   // Draw canvas on any state change
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -93,7 +102,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       battles,
     });
     ctx.restore();
-  }, [map, layer, showLabels, showRoutes, selectedProvinceId, hoveredId, transform, battles]);
+  }, [map, layer, showLabels, showRoutes, selectedProvinceId, hoveredId, transform, battles, assetVersion]);
 
   const clientToMap = (clientX: number, clientY: number) => {
     const rect = containerRef.current!.getBoundingClientRect();
