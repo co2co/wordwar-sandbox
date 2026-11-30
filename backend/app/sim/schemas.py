@@ -9,6 +9,30 @@ SeasonType = Literal["spring", "summer", "autumn", "winter"]
 PolicyType = Literal["farm", "tax", "pacify", "recruit", "fortify", "trade"]
 RelationStatus = Literal["neutral", "allied", "war", "truce", "vassal", "overlord"]
 DiploActionType = Literal["declare_war", "propose_alliance", "propose_peace", "demand_vassal", "break_alliance"]
+PactKind = Literal["joint_attack", "non_aggression"]
+PactStatus = Literal["active", "fulfilled", "betrayed", "expired"]
+
+
+class MonarchProfile(BaseModel):
+    name: str = ""
+    generation: int = 1
+    age: int = 38
+    lifespan: int = 62
+    traits: list[str] = Field(default_factory=list)
+
+
+class SecretPact(BaseModel):
+    id: str
+    kind: PactKind
+    proposer_id: str
+    partner_id: str
+    target_id: str | None = None
+    created_turn: int
+    due_turn: int
+    status: PactStatus = "active"
+    proposer_acted: bool = False
+    partner_acted: bool = False
+    note: str = ""
 
 
 class DiplomaticAction(BaseModel):
@@ -56,7 +80,19 @@ class SimEvent(BaseModel):
     turn: int
     year: int
     season: SeasonType
-    kind: Literal["war", "peace", "alliance", "capture", "elimination", "disaster", "policy", "vassal"]
+    kind: Literal[
+        "war",
+        "peace",
+        "alliance",
+        "capture",
+        "elimination",
+        "disaster",
+        "policy",
+        "vassal",
+        "succession",
+        "pact",
+        "betrayal",
+    ]
     text: str
     nation_ids: list[str] = Field(default_factory=list)
     major: bool = False
@@ -84,6 +120,8 @@ class NationSnapshot(BaseModel):
     buildings: list[str] = Field(default_factory=list)
     gold_delta: int = 0
     food_delta: int = 0
+    reputation: int = 100
+    monarch: MonarchProfile | None = None
 
 
 class ProvinceDynamic(BaseModel):
@@ -104,6 +142,7 @@ class TurnSnapshot(BaseModel):
     diplomacy: dict[str, dict[str, RelationStatus]]
     battles: list[BattleRecord] = Field(default_factory=list)
     events: list[SimEvent] = Field(default_factory=list)
+    pacts: list[SecretPact] = Field(default_factory=list)
     has_major_event: bool = False
 
 

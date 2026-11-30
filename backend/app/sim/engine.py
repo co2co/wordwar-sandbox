@@ -18,12 +18,14 @@ from .schemas import (
     AttackOrder,
     BattleRecord,
     DiplomaticAction,
+    MonarchProfile,
     NationOrder,
     NationSnapshot,
     PolicyType,
     ProvinceDynamic,
     RelationStatus,
     SeasonType,
+    SecretPact,
     SimEvent,
     TurnSnapshot,
 )
@@ -112,6 +114,95 @@ TERRAIN_DEF_BONUS = {
     "sea": 1.00,
 }
 
+MONARCH_TRAITS_CATALOG: dict[str, dict[str, str]] = {
+    "bellicose": {
+        "name": "好战尚武",
+        "desc": "进攻战力+10%，但每季国内动荡+1；偏爱主动出兵扩张",
+    },
+    "benevolent": {
+        "name": "仁厚爱民",
+        "desc": "每季国内动荡-2、控制力+1；重视休养生息与民生",
+    },
+    "suspicious": {
+        "name": "生性多疑",
+        "desc": "防备他国背刺，遇背刺动荡减半；对外盟约极度谨慎",
+    },
+    "ambitious": {
+        "name": "雄才大略",
+        "desc": "钱粮产出+8%；志在一统天下，渴望吞并扩张",
+    },
+    "cautious": {
+        "name": "老成持重",
+        "desc": "守城战力+12%；不打无把握之仗，稳步守成",
+    },
+    "mercantile": {
+        "name": "精于算计",
+        "desc": "钱财收入+12%；擅长算经济账与筹码交换",
+    },
+    "treacherous": {
+        "name": "权谋善变",
+        "desc": "背刺爽约时自身动荡惩罚减半；为利益可随时翻脸",
+    },
+    "honorable": {
+        "name": "重诺守信",
+        "desc": "履约信誉恢复加倍、控制力+1；看重盟约与信用",
+    },
+}
+
+_MONARCH_TRAIT_IDS: list[str] = list(MONARCH_TRAITS_CATALOG.keys())
+
+_INITIAL_MONARCH_PRESETS: dict[str, dict] = {
+    "nation_1": {"surname": "萧", "first": "明", "traits": ["benevolent", "cautious"], "age": 42},
+    "nation_2": {"surname": "拓跋", "first": "烈", "traits": ["bellicose", "ambitious"], "age": 39},
+    "nation_3": {"surname": "秦", "first": "岳", "traits": ["cautious", "suspicious"], "age": 45},
+    "nation_4": {"surname": "沈", "first": "衡", "traits": ["mercantile", "benevolent"], "age": 36},
+    "nation_5": {"surname": "顾", "first": "清澜", "traits": ["mercantile", "treacherous"], "age": 34},
+    "nation_6": {"surname": "林", "first": "沧月", "traits": ["ambitious", "bellicose"], "age": 31},
+    "nation_7": {"surname": "苏", "first": "瑾", "traits": ["suspicious", "treacherous"], "age": 29},
+    "nation_8": {"surname": "呼延", "first": "朔", "traits": ["bellicose", "honorable"], "age": 37},
+}
+
+_SUCCESSOR_GIVEN_POOL: list[str] = [
+    "昭", "景", "渊", "恒", "毅", "宁", "宣", "锋", "澈", "峻", "岚", "熙", "承", "凛", "晏", "策",
+]
+
+
+def create_initial_monarch(nation_id: str, seed: int) -> MonarchProfile:
+    idx = sum(ord(c) for c in nation_id)
+    rng = np.random.default_rng(seed + idx * 977)
+    preset = _INITIAL_MONARCH_PRESETS.get(nation_id)
+    if preset:
+        name = f"{preset['surname']}{preset['first']}"
+        age = int(preset["age"]) + int(rng.integers(-3, 4))
+        traits = list(preset["traits"])
+    else:
+        name = f"赵{_SUCCESSOR_GIVEN_POOL[int(rng.integers(0, len(_SUCCESSOR_GIVEN_POOL)))]}"
+        age = int(rng.integers(32, 46))
+        picked = rng.choice(_MONARCH_TRAIT_IDS, size=2, replace=False)
+        traits = [str(t) for t in picked]
+    lifespan = int(rng.integers(max(age + 8, 56), 74))
+    return MonarchProfile(name=name, generation=1, age=age, lifespan=lifespan, traits=traits)
+
+
+def create_successor_monarch(nation_id: str, prev: MonarchProfile | None, rng: np.random.Generator) -> MonarchProfile:
+    preset = _INITIAL_MONARCH_PRESETS.get(nation_id)
+    surname = preset["surname"] if preset else "赵"
+    old_name = prev.name if prev else ""
+    given = _SUCCESSOR_GIVEN_POOL[int(rng.integers(0, len(_SUCCESSOR_GIVEN_POOL)))]
+    if f"{surname}{given}" == old_name:
+        given = _SUCCESSOR_GIVEN_POOL[(int(rng.integers(1, len(_SUCCESSOR_GIVEN_POOL))) + 3) % len(_SUCCESSOR_GIVEN_POOL)]
+    new_gen = (prev.generation if prev else 1) + 1
+    new_age = int(rng.integers(19, 34))
+    new_lifespan = int(rng.integers(56, 75))
+    picked = rng.choice(_MONARCH_TRAIT_IDS, size=2, replace=False)
+    return MonarchProfile(
+        name=f"{surname}{given}",
+        generation=new_gen,
+        age=new_age,
+        lifespan=new_lifespan,
+        traits=[str(t) for t in picked],
+    )
+
 
 class SimulationSession:
     """In-memory deterministic quarterly grand strategy simulation with full snapshot history & branching."""
@@ -155,6 +246,8 @@ class SimulationSession:
                 is_alive=True,
                 last_policy="farm",
                 last_edict="刚开局，先稳住地盘观察周边动静。",
+                reputation=100,
+                monarch=create_initial_monarch(n.id, map_graph.seed),
             )
             for n in map_graph.nations
         ]
@@ -357,8 +450,9 @@ class SimulationSession:
         """Deterministic rule-based Mock AI adhering to the exact NationOrder contract."""
         diplo = snap.diplomacy.get(nation.id, {})
         nation_by_id = {n.id: n for n in snap.nations}
+        traits = set(nation.monarch.traits) if nation.monarch else set()
 
-        # 1. Policy choice based on internal pressure
+        # 1. Policy choice based on internal pressure & monarch traits
         if nation.unrest >= 38 or nation.control < 52:
             policy: PolicyType = "pacify"
         elif nation.food < 700:
@@ -366,9 +460,18 @@ class SimulationSession:
         elif nation.treasury < 500:
             policy = "trade" if any(self.prov_static[pid].is_port for pid in candidates["owned_provinces"]) else "tax"
         elif any(rel == "war" for rel in diplo.values()):
-            policy = "recruit" if nation.manpower < 12000 else "fortify"
+            policy = "recruit" if (nation.manpower < 12000 or "bellicose" in traits) else "fortify"
         else:
-            policy = str(rng.choice(["farm", "recruit", "trade", "tax"]))  # type: ignore[assignment]
+            pool: list[str] = ["farm", "recruit", "trade", "tax"]
+            if "bellicose" in traits or "ambitious" in traits:
+                pool.extend(["recruit", "recruit"])
+            if "benevolent" in traits:
+                pool.extend(["farm", "pacify"])
+            if "mercantile" in traits:
+                pool.extend(["trade", "tax"])
+            if "cautious" in traits:
+                pool.extend(["fortify", "farm"])
+            policy = str(rng.choice(pool))  # type: ignore[assignment]
 
         recruit_ratio = 0.42 if policy == "recruit" else (0.15 if policy in ("pacify", "farm") else 0.25)
 
@@ -386,11 +489,19 @@ class SimulationSession:
             diplo_actions.append(DiplomaticAction(action="propose_peace", target_nation_id=strongest_enemy))
             peace_targets.add(strongest_enemy)
 
-        # Seek alliance if weak or threatened
-        if len(allies) == 0 and nation.tier in ("weak", "medium") and rng.random() < 0.28:
-            cands = [oid for oid in candidates["diplomatic_targets"] if diplo.get(oid) == "neutral"]
+        # Seek alliance if weak or threatened (respecting monarch suspicion & target reputation)
+        ally_prob = 0.14 if "suspicious" in traits else 0.28
+        if len(allies) == 0 and nation.tier in ("weak", "medium") and rng.random() < ally_prob:
+            cands = [
+                oid
+                for oid in candidates["diplomatic_targets"]
+                if diplo.get(oid) == "neutral" and nation_by_id[oid].reputation >= 65
+            ]
             if cands:
-                ally_pick = max(cands, key=lambda oid: nation_by_id[oid].manpower)
+                ally_pick = max(
+                    cands,
+                    key=lambda oid: nation_by_id[oid].manpower * (nation_by_id[oid].reputation / 100.0),
+                )
                 diplo_actions.append(DiplomaticAction(action="propose_alliance", target_nation_id=ally_pick))
                 ally_targets.add(ally_pick)
 
@@ -432,6 +543,17 @@ class SimulationSession:
                 # Don't start new wars lightly if already at war or weak
                 if wars or nation.unrest > 42 or nation.food < 600:
                     score -= 20.0
+                if "benevolent" in traits:
+                    score -= 4.0
+                owner_nat = nation_by_id.get(t["owner"])
+                if owner_nat and owner_nat.reputation < 70:
+                    score += 2.5  # Opportunistically punish notorious oath-breakers
+            if "bellicose" in traits:
+                score += 3.5
+            if "ambitious" in traits:
+                score += 2.0
+            if "cautious" in traits:
+                score -= 3.0
             if is_naval:
                 score += 4.5 if nation.archetype == "东海海权岛国" else -2.5
             if snap.season == "winter":
@@ -446,7 +568,7 @@ class SimulationSession:
         used_from: set[str] = set()
         used_to: set[str] = set()
 
-        max_attacks = 2 if nation.tier == "strong" else 1
+        max_attacks = 2 if (nation.tier == "strong" or "bellicose" in traits or "ambitious" in traits) else 1
         for score, (t, is_naval) in scored_targets:
             if len(attacks) >= max_attacks:
                 break
@@ -522,7 +644,11 @@ class SimulationSession:
             produced.append(self.step_one_quarter())
         return produced
 
-    def step_one_quarter(self, orders_override: dict[str, NationOrder] | None = None) -> TurnSnapshot:
+    def step_one_quarter(
+        self,
+        orders_override: dict[str, NationOrder] | None = None,
+        new_pacts: list[SecretPact] | None = None,
+    ) -> TurnSnapshot:
         prev = self.latest
         next_turn = prev.turn + 1
         next_year = 1 + (next_turn // 4)
@@ -532,10 +658,19 @@ class SimulationSession:
         # Deep copy mutable state
         provs: dict[str, ProvinceDynamic] = {k: v.model_copy(deep=True) for k, v in prev.provinces.items()}
         nations: list[NationSnapshot] = [n.model_copy(deep=True) for n in prev.nations]
+        for n in nations:
+            if n.monarch is None:
+                n.monarch = create_initial_monarch(n.id, self.map.seed)
         nation_map = {n.id: n for n in nations}
         diplo: dict[str, dict[str, RelationStatus]] = {k: dict(v) for k, v in prev.diplomacy.items()}
+        pacts: list[SecretPact] = [p.model_copy(deep=True) for p in prev.pacts if p.status == "active"]
+        if new_pacts:
+            for npact in new_pacts:
+                pacts.append(npact.model_copy(deep=True))
         events: list[SimEvent] = []
         battles: list[BattleRecord] = []
+        hostile_pairs: set[tuple[str, str]] = set()
+        capital_fallen_nations: set[str] = set()
 
         # Expire truces
         for pair in list(self.truces.keys()):
@@ -569,6 +704,7 @@ class SimulationSession:
                 if da.action == "declare_war" and curr_rel in ("neutral", "allied", "vassal", "overlord"):
                     diplo[nid][tid] = "war"
                     diplo[tid][nid] = "war"
+                    hostile_pairs.add((nid, tid))
                     events.append(SimEvent(
                         turn=next_turn, year=next_year, season=next_season, kind="war",
                         text=f"{n.name}正式向{t_nat.name}宣战，双方开打！",
@@ -617,7 +753,14 @@ class SimulationSession:
                         accept_p += 0.15
                     if n.province_count >= 8:
                         accept_p -= 0.25
-                    if rng.random() < max(0.1, min(0.95, accept_p)):
+                    if n.reputation < 80:
+                        accept_p -= (80 - n.reputation) * 0.012
+                    t_traits = set(t_nat.monarch.traits) if t_nat.monarch else set()
+                    if "suspicious" in t_traits:
+                        accept_p -= 0.15
+                    if "honorable" in t_traits and n.reputation >= 90:
+                        accept_p += 0.10
+                    if rng.random() < max(0.05, min(0.95, accept_p)):
                         diplo[nid][tid] = "allied"
                         diplo[tid][nid] = "allied"
                         events.append(SimEvent(
@@ -703,6 +846,7 @@ class SimulationSession:
 
             law_set = set(n.laws)
             bld_set = set(n.buildings)
+            trait_set = set(n.monarch.traits) if n.monarch else set()
             prev_treasury = n.treasury
             prev_food = n.food
 
@@ -714,6 +858,18 @@ class SimulationSession:
                 eff = 0.45 + 0.55 * (pd.control / 100.0)
                 g_y = ps.gold_yield * (1.0 + pd.development / 120.0) * eff
                 f_y = ps.food_yield * (1.0 + pd.development / 150.0) * eff * food_mult
+                if "ambitious" in trait_set:
+                    g_y *= 1.08
+                    f_y *= 1.08
+                if "mercantile" in trait_set:
+                    g_y *= 1.12
+                if "benevolent" in trait_set:
+                    pd.unrest = max(0, pd.unrest - 2)
+                    pd.control = min(98, pd.control + 1)
+                if "bellicose" in trait_set:
+                    pd.unrest = min(95, pd.unrest + 1)
+                if "honorable" in trait_set:
+                    pd.control = min(98, pd.control + 1)
                 if ps.is_port:
                     g_y *= trade_mult
                     if "maritime_trade" in law_set:
@@ -855,11 +1011,17 @@ class SimulationSession:
                 # Terrain + Season + Capital + Naval + Law & Building combat multipliers
                 atk_laws = set(attacker.laws)
                 atk_blds = set(attacker.buildings)
+                atk_traits = set(attacker.monarch.traits) if attacker.monarch else set()
                 def_nat = nation_map.get(def_id) if def_id else None
                 def_laws = set(def_nat.laws) if def_nat else set()
                 def_blds = set(def_nat.buildings) if def_nat else set()
+                def_traits = set(def_nat.monarch.traits) if (def_nat and def_nat.monarch) else set()
+                if def_id is not None:
+                    hostile_pairs.add((nid, def_id))
 
                 atk_mult = 1.0
+                if "bellicose" in atk_traits:
+                    atk_mult += 0.10
                 if "elite_army" in atk_laws:
                     atk_mult += 0.15
                 if "armory" in atk_blds:
@@ -868,6 +1030,8 @@ class SimulationSession:
                     atk_mult += 0.12
 
                 def_mult = TERRAIN_DEF_BONUS.get(dst_static.terrain, 1.0)
+                if "cautious" in def_traits:
+                    def_mult += 0.12
                 if dst_p.is_capital:
                     def_mult += 0.20
                 if next_season == "winter":
@@ -892,6 +1056,8 @@ class SimulationSession:
                     def_loss = int(def_troops * 0.78)
                     survivors = max(250, sent - atk_loss)
                     old_owner_name = nation_map[def_id].name if (def_id and def_id in nation_map) else "无主守军"
+                    if dst_p.is_capital and def_id is not None:
+                        capital_fallen_nations.add(def_id)
                     dst_p.owner_id = nid
                     dst_p.garrison = survivors
                     dst_p.control = max(35, dst_p.control - 18)
@@ -925,7 +1091,98 @@ class SimulationSession:
                     is_naval=atk.is_naval,
                 ))
 
-        # 6. Recalculate Nation Aggregates, Capital Relocation & Elimination
+        # 5.5 Secret Pact Evaluation (Fulfillment & Betrayal Tracking)
+        for pact in pacts:
+            if pact.status != "active":
+                continue
+            p_a = nation_map.get(pact.proposer_id)
+            p_b = nation_map.get(pact.partner_id)
+            if not p_a or not p_b or not p_a.is_alive or not p_b.is_alive:
+                pact.status = "expired"
+                continue
+
+            # Direct betrayal: either side declared war or attacked the other during an active pact
+            betrayer_id: str | None = None
+            victim_id: str | None = None
+            if (p_a.id, p_b.id) in hostile_pairs:
+                betrayer_id, victim_id = p_a.id, p_b.id
+            elif (p_b.id, p_a.id) in hostile_pairs:
+                betrayer_id, victim_id = p_b.id, p_a.id
+
+            if betrayer_id and victim_id:
+                betrayer = nation_map[betrayer_id]
+                victim = nation_map[victim_id]
+                pact.status = "betrayed"
+                betrayer.reputation = max(0, betrayer.reputation - 25)
+                b_traits = set(betrayer.monarch.traits) if betrayer.monarch else set()
+                v_traits = set(victim.monarch.traits) if victim.monarch else set()
+                b_unrest = 4 if "treacherous" in b_traits else 8
+                v_unrest = 3 if "suspicious" in v_traits else 6
+                for pid, pd in provs.items():
+                    if pd.owner_id == betrayer.id:
+                        pd.unrest = min(95, pd.unrest + b_unrest)
+                    elif pd.owner_id == victim.id:
+                        pd.unrest = min(95, pd.unrest + v_unrest)
+                events.append(SimEvent(
+                    turn=next_turn, year=next_year, season=next_season, kind="betrayal",
+                    text=(
+                        f"【背刺丑闻】{betrayer.name}公然撕毁与{victim.name}的私下密约，背后捅刀发动突袭！"
+                        f"{betrayer.name}天下信誉暴跌至 {betrayer.reputation}。"
+                    ),
+                    nation_ids=[betrayer.id, victim.id], major=True,
+                ))
+                continue
+
+            if pact.kind == "joint_attack" and pact.target_id:
+                tgt = nation_map.get(pact.target_id)
+                if not tgt or not tgt.is_alive:
+                    pact.status = "expired"
+                    continue
+                if (p_a.id, tgt.id) in hostile_pairs:
+                    pact.proposer_acted = True
+                if (p_b.id, tgt.id) in hostile_pairs:
+                    pact.partner_acted = True
+
+                if pact.proposer_acted and pact.partner_acted:
+                    pact.status = "fulfilled"
+                    for side in (p_a, p_b):
+                        s_traits = set(side.monarch.traits) if side.monarch else set()
+                        bonus = 10 if "honorable" in s_traits else 6
+                        side.reputation = min(100, side.reputation + bonus)
+                    events.append(SimEvent(
+                        turn=next_turn, year=next_year, season=next_season, kind="pact",
+                        text=f"【合纵成事】{p_a.name}与{p_b.name}按密约夹击{tgt.name}，两家守信履约、声望大增！",
+                        nation_ids=[p_a.id, p_b.id, tgt.id], major=True,
+                    ))
+                elif next_turn >= pact.due_turn:
+                    if pact.proposer_acted != pact.partner_acted:
+                        acted = p_a if pact.proposer_acted else p_b
+                        slacker = p_b if pact.proposer_acted else p_a
+                        pact.status = "betrayed"
+                        slacker.reputation = max(0, slacker.reputation - 18)
+                        events.append(SimEvent(
+                            turn=next_turn, year=next_year, season=next_season, kind="betrayal",
+                            text=(
+                                f"【爽约卖友】{acted.name}依密约出兵攻打{tgt.name}，{slacker.name}却坐山观虎斗公然爽约！"
+                                f"{slacker.name}天下信誉降至 {slacker.reputation}。"
+                            ),
+                            nation_ids=[acted.id, slacker.id, tgt.id], major=True,
+                        ))
+                    else:
+                        pact.status = "expired"
+            elif pact.kind == "non_aggression" and next_turn >= pact.due_turn:
+                pact.status = "fulfilled"
+                for side in (p_a, p_b):
+                    s_traits = set(side.monarch.traits) if side.monarch else set()
+                    bonus = 6 if "honorable" in s_traits else 4
+                    side.reputation = min(100, side.reputation + bonus)
+                events.append(SimEvent(
+                    turn=next_turn, year=next_year, season=next_season, kind="pact",
+                    text=f"【密约期满】{p_a.name}与{p_b.name}恪守互不侵犯密约直至期满，双方声望提升。",
+                    nation_ids=[p_a.id, p_b.id], major=False,
+                ))
+
+        # 6. Recalculate Nation Aggregates, Capital Relocation, Monarch Succession & Elimination
         for n in nations:
             owned = [pid for pid, pd in provs.items() if pd.owner_id == n.id]
             n.province_count = len(owned)
@@ -946,6 +1203,37 @@ class SimulationSession:
                 provs[new_cap].is_capital = True
                 n.capital_province_id = new_cap
 
+            # 6.5 Monarch Aging & Succession (Light CK3 lifecycle)
+            if n.monarch is not None:
+                if next_season == "spring":
+                    n.monarch.age += 1
+                death_reason: str | None = None
+                if n.id in capital_fallen_nations and rng.random() < 0.35:
+                    death_reason = "在都城陷落之际殉国战死"
+                elif n.monarch.age >= n.monarch.lifespan:
+                    death_reason = "年迈寿终正寝"
+                elif n.monarch.age >= 50 and rng.random() < (n.monarch.age - 48) * 0.015:
+                    death_reason = "突发恶疾驾崩"
+
+                if death_reason:
+                    old_m = n.monarch
+                    new_m = create_successor_monarch(n.id, old_m, rng)
+                    n.monarch = new_m
+                    for pid in owned:
+                        provs[pid].control = max(25, provs[pid].control - 5)
+                        provs[pid].unrest = min(95, provs[pid].unrest + 6)
+                    new_traits_cn = "、".join(
+                        MONARCH_TRAITS_CATALOG[t]["name"] for t in new_m.traits if t in MONARCH_TRAITS_CATALOG
+                    )
+                    events.append(SimEvent(
+                        turn=next_turn, year=next_year, season=next_season, kind="succession",
+                        text=(
+                            f"【国丧易主】{n.name}第 {old_m.generation} 代国主{old_m.name}（享年 {old_m.age} 岁）{death_reason}！"
+                            f"第 {new_m.generation} 代新君{new_m.name}（{new_m.age} 岁，性格：{new_traits_cn}）继位，国策风向生变！"
+                        ),
+                        nation_ids=[n.id], major=True,
+                    ))
+
             n.manpower = sum(provs[pid].garrison for pid in owned)
             n.control = int(round(sum(provs[pid].control for pid in owned) / len(owned)))
             n.unrest = int(round(sum(provs[pid].unrest for pid in owned) / len(owned)))
@@ -963,6 +1251,7 @@ class SimulationSession:
             diplomacy=diplo,
             battles=battles,
             events=events,
+            pacts=pacts,
             has_major_event=any(e.major for e in events),
         )
         self.history.append(snap)
@@ -988,6 +1277,10 @@ class SimulationSession:
         sess = cls(m, sim_id=str(data["sim_id"]))
         sess.updated_at = str(data.get("updated_at") or datetime.now(timezone.utc).isoformat(timespec="seconds"))
         sess.history = [TurnSnapshot.model_validate(s) for s in data.get("history", [])] or sess.history
+        for snap in sess.history:
+            for nat in snap.nations:
+                if nat.monarch is None:
+                    nat.monarch = create_initial_monarch(nat.id, m.seed)
         sess.chronicles = {int(k): str(v) for k, v in (data.get("chronicles") or {}).items()}
         sess.decision_logs = {int(k): list(v) for k, v in (data.get("decision_logs") or {}).items()}
         sess.truces = {(str(a), str(b)): int(t) for a, b, t in (data.get("truces") or [])}

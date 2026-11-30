@@ -11,8 +11,15 @@ from ..cognitive.persona_memory import append_shared_memory, append_turn_memory
 from ..llm.client import LLMCallError, chat_completion, chat_completion_stream
 from ..llm.config_store import load_store, resolve_entity_config
 from ..lore.assembler import assemble_chronicler_messages, assemble_monarch_messages
-from .engine import BUILDINGS_CATALOG, LAWS_CATALOG, POLICY_CN, SEASON_CN, SimulationSession
-from .schemas import AttackOrder, DiplomaticAction, NationOrder, PolicyType
+from .engine import (
+    BUILDINGS_CATALOG,
+    LAWS_CATALOG,
+    MONARCH_TRAITS_CATALOG,
+    POLICY_CN,
+    SEASON_CN,
+    SimulationSession,
+)
+from .schemas import AttackOrder, DiplomaticAction, NationOrder, PolicyType, SecretPact
 
 DIPLO_CN = {
     "declare_war": "宣战",
@@ -170,14 +177,23 @@ def parse_monarch_order_json(
     repeal_law = _normalize_enum(obj.get("repeal_law"), valid_repeal) if valid_repeal else None
     build_choice = _normalize_enum(obj.get("build"), valid_build) if valid_build else None
 
-    # Optional: secret_note (must target a valid diplomatic nation)
-    secret_note: dict[str, str] | None = None
+    # Optional: secret_note (must target a valid diplomatic nation; optional pact sub-object)
+    secret_note: dict[str, Any] | None = None
     sn_raw = obj.get("secret_note")
     if isinstance(sn_raw, dict):
         to_id = str(sn_raw.get("to") or "").strip()
         sn_text = str(sn_raw.get("text") or "").strip()[:120]
         if to_id in valid_diplo_ids and sn_text:
             secret_note = {"to": to_id, "text": sn_text}
+            pact_raw = sn_raw.get("pact")
+            if isinstance(pact_raw, dict):
+                p_kind = _normalize_enum(pact_raw.get("kind"), {"joint_attack", "non_aggression"})
+                if p_kind == "non_aggression":
+                    secret_note["pact"] = {"kind": "non_aggression"}
+                elif p_kind == "joint_attack":
+                    p_target = str(pact_raw.get("target") or "").strip()
+                    if p_target in valid_diplo_ids and p_target != to_id and p_target != nation_id:
+                        secret_note["pact"] = {"kind": "joint_attack", "target": p_target}
 
     # Optional: memory (fallback handled by caller if empty)
     mem_raw = obj.get("memory")
@@ -218,19 +234,53 @@ def _build_nation_brief(
     for oid, rel in diplo.items():
         if oid not in nation_by_id or not nation_by_id[oid].is_alive:
             continue
+        other = nation_by_id[oid]
         rule_tag = ""
         if store is not None:
             _, o_meta = resolve_entity_config(store, f"nation:{scenario_id}:{oid}")
             if o_meta.get("is_rule"):
                 rule_tag = "[规则托管，只认正式外交指令，不读密信]"
-        diplo_lines.append(f"{nation_by_id[oid].name}({oid}): {rel}{rule_tag}")
+        rep_tag = f"（信誉:{other.reputation}）"
+        diplo_lines.append(f"{other.name}({oid}): {rel}{rep_tag}{rule_tag}")
     laws_str = "、".join(LAWS_CATALOG[lid]["name"] for lid in nation.laws if lid in LAWS_CATALOG) or "暂无"
     blds_str = "、".join(BUILDINGS_CATALOG[bid]["name"] for bid in nation.buildings if bid in BUILDINGS_CATALOG) or "暂无"
+
+    monarch_line = ""
+    if nation.monarch is not None:
+        m = nation.monarch
+        trait_descs = "；".join(
+            f"{MONARCH_TRAITS_CATALOG[t]['name']}({MONARCH_TRAITS_CATALOG[t]['desc']})"
+            for t in m.traits
+            if t in MONARCH_TRAITS_CATALOG
+        )
+        monarch_line = (
+            f"当代国主：第 {m.generation} 代 {m.name}（{m.age} 岁）| 天下信誉 {nation.reputation}/100 | "
+            f"性格特质：{trait_descs or '无'}\n"
+        )
+
+    pact_lines: list[str] = []
+    for p in snap.pacts:
+        if p.status != "active":
+            continue
+        if nation_id not in (p.proposer_id, p.partner_id):
+            continue
+        other_id = p.partner_id if p.proposer_id == nation_id else p.proposer_id
+        other_name = nation_by_id[other_id].name if other_id in nation_by_id else other_id
+        remain = max(1, p.due_turn - snap.turn)
+        if p.kind == "joint_attack" and p.target_id:
+            tgt_name = nation_by_id[p.target_id].name if p.target_id in nation_by_id else p.target_id
+            pact_lines.append(f"与{other_name}密约共击{tgt_name}（剩余{remain}季，违约/背刺将暴跌信誉）")
+        else:
+            pact_lines.append(f"与{other_name}密约互不侵犯（剩余{remain}季，背刺突袭将暴跌信誉）")
+    pacts_block = f"当前生效密约：{'；'.join(pact_lines)}\n" if pact_lines else ""
+
     return (
         f"当前时间：第 {snap.year} 年 · {SEASON_CN[snap.season]}（第 {snap.turn} 季）\n"
+        f"{monarch_line}"
         f"本国：{nation.name}（{nation.archetype}）| 领土 {nation.province_count} 郡 | 总兵力 {nation.manpower} | "
         f"国库 {nation.treasury}（上季{nation.gold_delta:+d}） | 粮仓 {nation.food}（上季{nation.food_delta:+d}） | 平均控制力 {nation.control}% | 动荡度 {nation.unrest}%\n"
         f"已生效法典：{laws_str} | 已建成战略基建：{blds_str}\n"
+        f"{pacts_block}"
         f"本国郡县：{'；'.join(prov_lines)}\n"
         f"外交态势：{'；'.join(diplo_lines) or '暂无'}\n"
     )
@@ -262,6 +312,7 @@ def iter_llm_quarter_events(
     nation_metas: dict[str, dict[str, Any]] = {}
     failures: list[dict[str, str]] = []
     decision_cards: list[dict[str, Any]] = []
+    new_pacts: list[SecretPact] = []
     sent_secrets_count = 0
     rule_rng = np.random.default_rng(sess.map.seed + (snap_before.turn + 1) * 31337)
 
@@ -383,8 +434,57 @@ def iter_llm_quarter_events(
         if parsed_order is not None:
             orders_override[n.id] = parsed_order
             nation_metas[n.id] = last_meta
+            pact_label: str | None = None
             if secret_note:
-                next_inbox.setdefault(secret_note["to"], []).append(f"来自{n.name}的密信：{secret_note['text']}")
+                pact_info = secret_note.get("pact")
+                if isinstance(pact_info, dict):
+                    p_kind = pact_info.get("kind")
+                    p_target = pact_info.get("target")
+                    pact_id = f"pact_{snap_before.turn + 1}_{n.id}_{secret_note['to']}"
+                    if p_kind == "joint_attack" and p_target:
+                        tgt_name = nation_name_map.get(p_target, p_target)
+                        pact_label = f"密约·共击{tgt_name}"
+                        new_pacts.append(
+                            SecretPact(
+                                id=pact_id,
+                                kind="joint_attack",
+                                proposer_id=n.id,
+                                partner_id=secret_note["to"],
+                                target_id=p_target,
+                                created_turn=snap_before.turn + 1,
+                                due_turn=snap_before.turn + 3,
+                                note=secret_note["text"],
+                            )
+                        )
+                        next_inbox.setdefault(secret_note["to"], []).append(
+                            f"来自{n.name}的密信（附【{pact_label}】）：{secret_note['text']}"
+                        )
+                        # 15% chance target nation's spies intercept the joint-attack plot
+                        if float(rule_rng.random()) < 0.15:
+                            to_name = nation_name_map.get(secret_note["to"], secret_note["to"])
+                            next_inbox.setdefault(p_target, []).append(
+                                f"【细作密报】我方密探截获{n.name}致{to_name}的密信，双方密谋两季内联手攻打我国！"
+                            )
+                    elif p_kind == "non_aggression":
+                        pact_label = "密约·互不侵犯"
+                        new_pacts.append(
+                            SecretPact(
+                                id=pact_id,
+                                kind="non_aggression",
+                                proposer_id=n.id,
+                                partner_id=secret_note["to"],
+                                created_turn=snap_before.turn + 1,
+                                due_turn=snap_before.turn + 3,
+                                note=secret_note["text"],
+                            )
+                        )
+                        next_inbox.setdefault(secret_note["to"], []).append(
+                            f"来自{n.name}的密信（附【{pact_label}】）：{secret_note['text']}"
+                        )
+                else:
+                    next_inbox.setdefault(secret_note["to"], []).append(
+                        f"来自{n.name}的密信：{secret_note['text']}"
+                    )
                 sent_secrets_count += 1
 
             card = {
@@ -420,7 +520,11 @@ def iter_llm_quarter_events(
                     for d in parsed_order.diplomacy
                 ],
                 "secret_note": (
-                    {"to_name": nation_name_map.get(secret_note["to"], secret_note["to"]), "text": secret_note["text"]}
+                    {
+                        "to_name": nation_name_map.get(secret_note["to"], secret_note["to"]),
+                        "text": secret_note["text"],
+                        "pact_label": pact_label,
+                    }
                     if secret_note
                     else None
                 ),
@@ -479,7 +583,7 @@ def iter_llm_quarter_events(
 
     setattr(sess, "_private_inbox", next_inbox)
 
-    new_snap = sess.step_one_quarter(orders_override=orders_override)
+    new_snap = sess.step_one_quarter(orders_override=orders_override, new_pacts=new_pacts)
     sess.decision_logs[new_snap.turn] = decision_cards
     season_label = f"第{new_snap.year}年{SEASON_CN[new_snap.season]}"
 
@@ -493,6 +597,9 @@ def iter_llm_quarter_events(
                 append_turn_memory(n.id, sess.sim_id, new_snap.turn, season_label, note, runtime_dir=runtime_dir)
 
     for ev in new_snap.events:
+        if ev.kind in ("betrayal", "succession", "pact") and ev.major:
+            for rel_nid in ev.nation_ids:
+                append_turn_memory(rel_nid, sess.sim_id, new_snap.turn, season_label, ev.text, runtime_dir=runtime_dir)
         if ev.major:
             append_shared_memory(sess.sim_id, f"[{season_label}] {ev.text}", runtime_dir=runtime_dir)
 

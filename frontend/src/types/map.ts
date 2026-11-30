@@ -45,6 +45,28 @@ export interface Province {
   sea_neighbors: string[];
 }
 
+export interface MonarchProfile {
+  name: string;
+  generation: number;
+  age: number;
+  lifespan: number;
+  traits: string[];
+}
+
+export interface SecretPact {
+  id: string;
+  kind: 'joint_attack' | 'non_aggression';
+  proposer_id: string;
+  partner_id: string;
+  target_id?: string | null;
+  created_turn: number;
+  due_turn: number;
+  status: 'active' | 'fulfilled' | 'betrayed' | 'expired';
+  proposer_acted?: boolean;
+  partner_acted?: boolean;
+  note?: string;
+}
+
 export interface Nation {
   id: string;
   name: string;
@@ -67,6 +89,8 @@ export interface Nation {
   buildings?: string[];
   gold_delta?: number;
   food_delta?: number;
+  reputation?: number;
+  monarch?: MonarchProfile | null;
 }
 
 export interface MapEdge {
@@ -134,6 +158,7 @@ export interface TurnSnapshot {
   diplomacy: Record<string, Record<string, RelationStatus>>;
   battles: BattleRecord[];
   events: SimEvent[];
+  pacts?: SecretPact[];
   has_major_event: boolean;
 }
 

@@ -73,6 +73,17 @@ const BLD_CN: Record<string, string> = {
   relay_station: '枢密驿站',
 };
 
+const TRAIT_CN: Record<string, { name: string; desc: string }> = {
+  bellicose: { name: '好战尚武', desc: '进攻战力+10%，每季动荡+1' },
+  benevolent: { name: '仁厚爱民', desc: '每季动荡-2、控制力+1' },
+  suspicious: { name: '生性多疑', desc: '遇背刺动荡减半，对外谨慎' },
+  ambitious: { name: '雄才大略', desc: '钱粮产出+8%，渴望扩张' },
+  cautious: { name: '老成持重', desc: '守城战力+12%，稳健守成' },
+  mercantile: { name: '精于算计', desc: '钱财收入+12%，善算筹码' },
+  treacherous: { name: '权谋善变', desc: '背刺惩罚减半，善用权谋' },
+  honorable: { name: '重诺守信', desc: '履约信誉恢复加倍、控制力+1' },
+};
+
 const TTS_VOICES = [
   { id: 'zh-CN-YunjianNeural', label: '云健·史官(男)' },
   { id: 'zh-CN-YunyangNeural', label: '云扬·播音(男)' },
@@ -109,7 +120,7 @@ interface MonarchDecisionCard {
   edict?: string;
   attacks?: { from_name: string; target_name: string; troops: number; is_naval: boolean }[];
   diplomacy?: { action_cn: string; target_name: string }[];
-  secret_note?: { to_name: string; text: string } | null;
+  secret_note?: { to_name: string; text: string; pact_label?: string | null } | null;
   memory?: string;
   error?: string;
 }
@@ -1066,6 +1077,38 @@ export const App: React.FC = () => {
               </section>
             )}
 
+            {/* Active Secret Pacts (God-view Diplomacy tracker) */}
+            {viewedSnap?.pacts && viewedSnap.pacts.some((p) => p.status === 'active') && (
+              <section className="card pact-card">
+                <div className="card-title">
+                  <span>暗流密约（上帝视角）</span>
+                  <span className="muted-tag">
+                    {viewedSnap.pacts.filter((p) => p.status === 'active').length} 份生效中
+                  </span>
+                </div>
+                <div className="pact-list">
+                  {viewedSnap.pacts
+                    .filter((p) => p.status === 'active')
+                    .map((p) => {
+                      const aName = nationById.get(p.proposer_id)?.name ?? p.proposer_id;
+                      const bName = nationById.get(p.partner_id)?.name ?? p.partner_id;
+                      const tName = p.target_id ? (nationById.get(p.target_id)?.name ?? p.target_id) : '';
+                      const remain = Math.max(1, p.due_turn - viewedSnap.turn);
+                      return (
+                        <div key={p.id} className="pact-item">
+                          <span className="pact-tag">
+                            {p.kind === 'joint_attack' ? `共击${tName}` : '互不侵犯'}
+                          </span>
+                          <span>
+                            {aName} ↔ {bName}（余 {remain} 季）
+                          </span>
+                        </div>
+                      );
+                    })}
+                </div>
+              </section>
+            )}
+
             {/* Latest Chronicler Entry (BELOW Battle Reports, streams token-by-token!) */}
             {latestChronicle && (
               <section className="card chronicle-card">
@@ -1308,6 +1351,30 @@ export const App: React.FC = () => {
                           )}{' '}
                           · 粮 {n.food}
                         </div>
+                        {n.monarch && n.is_alive !== false && (
+                          <div className="nation-monarch-row">
+                            <span className="monarch-name">
+                              第{n.monarch.generation}代 {n.monarch.name} · {n.monarch.age}岁
+                            </span>
+                            {n.monarch.traits.map((tid) => (
+                              <span
+                                key={tid}
+                                className="trait-monarch"
+                                title={TRAIT_CN[tid]?.desc ?? tid}
+                              >
+                                {TRAIT_CN[tid]?.name ?? tid}
+                              </span>
+                            ))}
+                            {typeof n.reputation === 'number' && (
+                              <span
+                                className={`rep-badge ${n.reputation < 75 ? 'low' : n.reputation >= 95 ? 'high' : ''}`}
+                                title="天下信誉（履约上升，背刺/爽约暴跌）"
+                              >
+                                信誉{n.reputation}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         {((n.laws && n.laws.length > 0) || (n.buildings && n.buildings.length > 0)) && (
                           <div className="nation-traits">
                             {n.laws?.map((lid) => (
@@ -1454,6 +1521,9 @@ export const App: React.FC = () => {
                         <div className={`dec-line dec-secret ${isReadingThis ? 'tts-reading' : ''}`}>
                           <span className="dec-tag tag-sec">密信</span>
                           <span className="dec-secret-body">
+                            {c.secret_note.pact_label && (
+                              <span className="pact-inline-tag">[{c.secret_note.pact_label}]</span>
+                            )}{' '}
                             致 {c.secret_note.to_name}：{c.secret_note.text}
                           </span>
                           <button

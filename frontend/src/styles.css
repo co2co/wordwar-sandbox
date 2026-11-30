@@ -1267,6 +1267,77 @@ body,
   box-shadow: inset 2px 0 0 #255259;
 }
 
+.nation-monarch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+  font-size: 10.5px;
+}
+
+.monarch-name {
+  color: #4d3b27;
+  font-weight: 600;
+}
+
+.trait-monarch {
+  background: rgba(124, 92, 52, 0.14);
+  color: #5c4324;
+  border-radius: 4px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+.rep-badge {
+  background: rgba(92, 111, 115, 0.14);
+  color: #3f4f52;
+  border-radius: 4px;
+  padding: 0 4px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.rep-badge.high {
+  background: rgba(53, 102, 110, 0.16);
+  color: #1f525a;
+}
+
+.rep-badge.low {
+  background: rgba(156, 61, 30, 0.18);
+  color: #9c3d1e;
+}
+
+.pact-card {
+  border-color: rgba(156, 61, 30, 0.24);
+  background: rgba(255, 248, 236, 0.85);
+}
+
+.pact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pact-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #3b2d1f;
+}
+
+.pact-tag,
+.pact-inline-tag {
+  display: inline-block;
+  background: rgba(156, 61, 30, 0.14);
+  color: #8b2f14;
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
 .card {
   box-shadow: 0 1px 4px rgba(56, 42, 24, 0.06);
 }
