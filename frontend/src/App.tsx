@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getSceneUrl, type SceneAssetKey } from './assets/artAssets';
+import { RetroSanguoBgm } from './audio/retroBgm';
 import { GovernanceModal, type GovTab } from './components/GovernanceModal';
 import { MapCanvas } from './components/MapCanvas';
 import { PortraitBadge } from './components/PortraitBadge';
@@ -168,6 +169,45 @@ export const App: React.FC = () => {
   const [thinkingActor, setThinkingActor] = useState<{ label: string; profile: string; model: string } | null>(null);
   const [savesOpen, setSavesOpen] = useState(false);
   const [saveList, setSaveList] = useState<SaveSlotItem[]>([]);
+  const [sysMenuOpen, setSysMenuOpen] = useState(false);
+  const [audioModalOpen, setAudioModalOpen] = useState(false);
+  const sysMenuRef = useRef<HTMLDivElement | null>(null);
+  const [voiceMasterEnabled, setVoiceMasterEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('canglan_voice_master_enabled');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [voiceVolume, setVoiceVolume] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('canglan_voice_volume'));
+      return Number.isFinite(saved) && saved >= 0 && saved <= 100 && window.localStorage.getItem('canglan_voice_volume') !== null
+        ? saved
+        : 50;
+    } catch {
+      return 50;
+    }
+  });
+  const [bgmEnabled, setBgmEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('canglan_bgm_enabled');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [bgmVolume, setBgmVolume] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('canglan_bgm_volume'));
+      return Number.isFinite(saved) && saved >= 0 && saved <= 100 && window.localStorage.getItem('canglan_bgm_volume') !== null
+        ? saved
+        : 50;
+    } catch {
+      return 50;
+    }
+  });
   const [ttsEnabled, setTtsEnabled] = useState<boolean>(() => {
     try {
       const saved = window.localStorage.getItem('canglan_tts_enabled');
@@ -202,8 +242,13 @@ export const App: React.FC = () => {
   autoRunRef.current = autoRunning;
   const ttsEnabledRef = useRef(ttsEnabled);
   ttsEnabledRef.current = ttsEnabled;
+  const voiceMasterEnabledRef = useRef(voiceMasterEnabled);
+  voiceMasterEnabledRef.current = voiceMasterEnabled;
+  const voiceVolumeRef = useRef(voiceVolume);
+  voiceVolumeRef.current = voiceVolume;
   const secretTtsEnabledRef = useRef(secretTtsEnabled);
   secretTtsEnabledRef.current = secretTtsEnabled;
+  const bgmRef = useRef<RetroSanguoBgm | null>(null);
   const ttsVoiceRef = useRef(ttsVoice);
   ttsVoiceRef.current = ttsVoice;
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -325,6 +370,9 @@ export const App: React.FC = () => {
               reject(new Error('音频播放失败'));
             };
             audio.src = url;
+            audio.volume = voiceMasterEnabledRef.current
+              ? Math.max(0, Math.min(1, voiceVolumeRef.current / 100))
+              : 0;
             audio
               .play()
               .then(() => {
@@ -365,6 +413,7 @@ export const App: React.FC = () => {
 
   const enqueueTts = useCallback(
     (item: TTSQueueItem, interrupt = false) => {
+      if (!voiceMasterEnabledRef.current) return;
       const trimmed = item.text.trim();
       if (!trimmed) return;
       if (interrupt) {
@@ -421,6 +470,73 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     try {
+      window.localStorage.setItem('canglan_voice_master_enabled', String(voiceMasterEnabled));
+    } catch {
+      // ignore storage errors
+    }
+    if (!voiceMasterEnabled) {
+      stopTts();
+    } else if (audioRef.current) {
+      audioRef.current.volume = Math.max(0, Math.min(1, voiceVolume / 100));
+    }
+  }, [voiceMasterEnabled, voiceVolume, stopTts]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('canglan_voice_volume', String(voiceVolume));
+    } catch {
+      // ignore storage errors
+    }
+    if (audioRef.current) {
+      audioRef.current.volume = voiceMasterEnabled ? Math.max(0, Math.min(1, voiceVolume / 100)) : 0;
+    }
+  }, [voiceVolume, voiceMasterEnabled]);
+
+  // Initialize 8-bit ROTK-style BGM synthesizer & unlock on first user interaction
+  useEffect(() => {
+    const bgm = new RetroSanguoBgm();
+    bgmRef.current = bgm;
+    bgm.setVolume(bgmVolume / 100);
+    bgm.setEnabled(bgmEnabled);
+
+    const unlock = () => {
+      bgm.tryStart();
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+      bgm.dispose();
+      bgmRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('canglan_bgm_enabled', String(bgmEnabled));
+    } catch {
+      // ignore storage errors
+    }
+    bgmRef.current?.setEnabled(bgmEnabled);
+  }, [bgmEnabled]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('canglan_bgm_volume', String(bgmVolume));
+    } catch {
+      // ignore storage errors
+    }
+    bgmRef.current?.setVolume(bgmVolume / 100);
+  }, [bgmVolume]);
+
+  useEffect(() => {
+    bgmRef.current?.setDucked(ttsBusy);
+  }, [ttsBusy]);
+
+  useEffect(() => {
+    try {
       window.localStorage.setItem('canglan_tts_enabled', String(ttsEnabled));
     } catch {
       // ignore storage errors
@@ -444,6 +560,24 @@ export const App: React.FC = () => {
   }, [ttsVoice]);
 
   useEffect(() => () => stopTts(), [stopTts]);
+
+  useEffect(() => {
+    if (!sysMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (sysMenuRef.current && !sysMenuRef.current.contains(e.target as Node)) {
+        setSysMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSysMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sysMenuOpen]);
 
   const checkHegemony = useCallback((summary: SimulationSummary): string | null => {
     const alive = summary.latest.nations.filter((n) => n.is_alive !== false && n.province_count > 0);
@@ -902,49 +1036,115 @@ export const App: React.FC = () => {
           >
             航线
           </button>
-          <button
-            type="button"
-            className="pill-btn"
-            onClick={() => { void fetchSaveList(); setSavesOpen(true); }}
-          >
-            存档
-          </button>
-          <button
-            type="button"
-            className="pill-btn"
-            onClick={() => { setGovTab('profiles'); setGovOpen(true); }}
-          >
-            LLM 路由
-          </button>
-          <button
-            type="button"
-            className="pill-btn"
-            onClick={() => { setGovTab('soul_memory'); setGovOpen(true); }}
-          >
-            灵魂/记忆
-          </button>
-          <button
-            type="button"
-            className="pill-btn"
-            onClick={() => { setGovTab('lore_writer'); setGovOpen(true); }}
-          >
-            世界书/史官
-          </button>
-          <button
-            type="button"
-            className="pill-btn"
-            disabled={!sim}
-            onClick={() => void exportChronicle()}
-            title="导出历季战报与史官编年史为 Markdown 文件"
-          >
-            导出编年史
-          </button>
           {sim && (
-            <span className="perf-badge">
-              主 LLM: {mainLlmLabel} · 存活{' '}
-              {viewedSnap?.nations.filter((n) => n.is_alive !== false).length ?? 0} 国
+            <span className="perf-badge" title={`当前主 LLM：${mainLlmLabel}`}>
+              存活 {viewedSnap?.nations.filter((n) => n.is_alive !== false).length ?? 0} 国
             </span>
           )}
+          <div className="sys-menu-wrap" ref={sysMenuRef}>
+            <button
+              type="button"
+              className={`pill-btn sys-menu-trigger ${sysMenuOpen ? 'active' : ''}`}
+              onClick={() => setSysMenuOpen((v) => !v)}
+              aria-expanded={sysMenuOpen}
+            >
+              系统菜单
+            </button>
+            {sysMenuOpen && (
+              <div className="sys-menu-dropdown" role="menu">
+                <div className="sys-menu-group">
+                  <div className="sys-menu-heading">沙盘与存档</div>
+                  <button
+                    type="button"
+                    className="sys-menu-item"
+                    onClick={() => {
+                      setSysMenuOpen(false);
+                      void fetchSaveList();
+                      setSavesOpen(true);
+                    }}
+                  >
+                    <span>存档管理</span>
+                    <span className="sys-menu-hint">读取 / 删除</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="sys-menu-item"
+                    disabled={!sim}
+                    onClick={() => {
+                      setSysMenuOpen(false);
+                      void exportChronicle();
+                    }}
+                  >
+                    <span>导出编年史</span>
+                    <span className="sys-menu-hint">Markdown</span>
+                  </button>
+                </div>
+
+                <div className="sys-menu-divider" />
+
+                <div className="sys-menu-group">
+                  <div className="sys-menu-heading">AI 与世界设定</div>
+                  <button
+                    type="button"
+                    className="sys-menu-item"
+                    onClick={() => {
+                      setSysMenuOpen(false);
+                      setGovTab('profiles');
+                      setGovOpen(true);
+                    }}
+                  >
+                    <span>LLM 路由与模型</span>
+                    <span className="sys-menu-hint sys-menu-ellipsis" title={mainLlmLabel}>
+                      {mainLlmLabel}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="sys-menu-item"
+                    onClick={() => {
+                      setSysMenuOpen(false);
+                      setGovTab('soul_memory');
+                      setGovOpen(true);
+                    }}
+                  >
+                    <span>灵魂与记忆</span>
+                    <span className="sys-menu-hint">SOUL / MEMORY</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="sys-menu-item"
+                    onClick={() => {
+                      setSysMenuOpen(false);
+                      setGovTab('lore_writer');
+                      setGovOpen(true);
+                    }}
+                  >
+                    <span>世界书与史官笔法</span>
+                    <span className="sys-menu-hint">Lore / 写手</span>
+                  </button>
+                </div>
+
+                <div className="sys-menu-divider" />
+
+                <div className="sys-menu-group">
+                  <div className="sys-menu-heading">系统偏好</div>
+                  <button
+                    type="button"
+                    className="sys-menu-item"
+                    onClick={() => {
+                      setSysMenuOpen(false);
+                      setAudioModalOpen(true);
+                    }}
+                  >
+                    <span>音量音效</span>
+                    <span className="sys-menu-hint">
+                      语音{voiceMasterEnabled ? `${voiceVolume}%` : '关'} · BGM{bgmEnabled ? `${bgmVolume}%` : '关'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -1150,6 +1350,19 @@ export const App: React.FC = () => {
                     <span>《沧澜编年史》</span>
                   </span>
                   <div className="chronicle-tts-controls">
+                    {activeTtsItem?.kind === 'chronicle' && ttsStatus === 'playing' && (
+                      <span className="tts-status-tag playing">
+                        {autoRunning ? '[朗读中·完进下季]' : '[朗读中]'}
+                      </span>
+                    )}
+                    {ttsStatus === 'loading' && activeTtsItem?.kind === 'chronicle' && (
+                      <span className="tts-status-tag loading">[合成中]</span>
+                    )}
+                    {ttsStatus === 'error' && ttsError && (
+                      <span className="tts-status-tag error" title={ttsError}>
+                        [朗读异常]
+                      </span>
+                    )}
                     <button
                       type="button"
                       className={`tts-mini-btn ${ttsBusy ? 'active' : ''}`}
@@ -1160,65 +1373,11 @@ export const App: React.FC = () => {
                           void speakChronicle(latestChronicle);
                         }
                       }}
-                      title={ttsBusy ? '停止朗读当前编年史' : '朗读当前编年史'}
+                      title={ttsBusy ? '停止朗读当前编年史' : '朗读当前编年史（更多语音选项见顶栏「系统菜单」）'}
                     >
                       {ttsStatus === 'loading' ? '合成中' : ttsStatus === 'playing' ? '停止' : '朗读'}
                     </button>
-                    <button
-                      type="button"
-                      className={`tts-mini-btn ${ttsEnabled ? 'enabled' : ''}`}
-                      onClick={() => {
-                        setTtsEnabled((prev) => {
-                          if (prev) stopTts();
-                          return !prev;
-                        });
-                      }}
-                      title="每回合自动朗读编年史开关"
-                    >
-                      {ttsEnabled ? '播报:开' : '播报:关'}
-                    </button>
                   </div>
-                </div>
-                <div className="chronicle-tts-bar">
-                  <label className="tts-voice-label">
-                    <span>音色</span>
-                    <select
-                      className="tts-voice-select"
-                      value={ttsVoice}
-                      onChange={(e) => {
-                        const nextVoice = e.target.value;
-                        setTtsVoice(nextVoice);
-                        if (ttsStatus === 'playing') {
-                          void speakChronicle(latestChronicle, nextVoice);
-                        }
-                      }}
-                      aria-label="编年史朗读音色"
-                    >
-                      {TTS_VOICES.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {activeTtsItem?.kind === 'chronicle' && ttsStatus === 'playing' && (
-                    <span className="tts-status-tag playing">
-                      {autoRunning ? '[朗读中 · 播完推进下季]' : '[史官朗读中]'}
-                    </span>
-                  )}
-                  {activeTtsItem?.kind === 'secret_note' && (
-                    <span className="tts-status-tag playing">
-                      [正在朗读密信: {activeTtsItem.label}]
-                    </span>
-                  )}
-                  {ttsStatus === 'loading' && activeTtsItem?.kind === 'chronicle' && (
-                    <span className="tts-status-tag loading">[语音合成中]</span>
-                  )}
-                  {ttsStatus === 'error' && ttsError && (
-                    <span className="tts-status-tag error" title={ttsError}>
-                      [朗读异常]
-                    </span>
-                  )}
                 </div>
                 <div className="chronicle-text">{latestChronicle}</div>
               </section>
@@ -1470,33 +1629,14 @@ export const App: React.FC = () => {
                     : '点击底栏「LLM 推演 1 季」实时观战'}
             </p>
           </div>
-          <div className="right-header-actions">
-            {rightPanelOpen && (
-              <button
-                type="button"
-                className={`tts-mini-btn ${secretTtsEnabled ? 'enabled' : ''}`}
-                onClick={() => {
-                  setSecretTtsEnabled((prev) => {
-                    if (prev && activeTtsItem?.kind === 'secret_note') {
-                      stopTts();
-                    }
-                    return !prev;
-                  });
-                }}
-                title="国主密信实时朗读开关（按各国国主性别与人设分音色）"
-              >
-                {secretTtsEnabled ? '密信朗读:开' : '密信朗读:关'}
-              </button>
-            )}
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setRightPanelOpen((v) => !v)}
-              title={rightPanelOpen ? '收起决策流' : '展开决策流'}
-            >
-              {rightPanelOpen ? '»' : '«'}
-            </button>
-          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setRightPanelOpen((v) => !v)}
+            title={rightPanelOpen ? '收起决策流' : '展开决策流'}
+          >
+            {rightPanelOpen ? '»' : '«'}
+          </button>
         </div>
 
         {rightPanelOpen && (
@@ -1688,6 +1828,135 @@ export const App: React.FC = () => {
         onClose={() => setGovOpen(false)}
         onConfigUpdated={handleConfigUpdated}
       />
+
+      {audioModalOpen && (
+        <div className="modal-backdrop" onClick={() => setAudioModalOpen(false)}>
+          <div
+            className="modal-panel audio-modal-panel"
+            style={{ width: 'min(480px, 92vw)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <strong>音量音效设置</strong>
+              <button type="button" className="icon-btn" onClick={() => setAudioModalOpen(false)}>×</button>
+            </div>
+            <div className="modal-body">
+              <div className="audio-section">
+                <div className="audio-section-head">
+                  <label className="audio-toggle-label">
+                    <input
+                      type="checkbox"
+                      checked={voiceMasterEnabled}
+                      onChange={(e) => setVoiceMasterEnabled(e.target.checked)}
+                    />
+                    <strong>语音朗读（史官编年史 &amp; 国主密信）</strong>
+                  </label>
+                  <span className="audio-pct">{voiceMasterEnabled ? `${voiceVolume}%` : '已关闭'}</span>
+                </div>
+                <div className="audio-slider-row">
+                  <span className="muted-tag">音量</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={voiceVolume}
+                    disabled={!voiceMasterEnabled}
+                    onChange={(e) => setVoiceVolume(Number(e.target.value))}
+                    aria-label="语音朗读音量"
+                  />
+                </div>
+                <div className={`audio-sub-options ${!voiceMasterEnabled ? 'disabled' : ''}`}>
+                  <label className="audio-sub-check">
+                    <input
+                      type="checkbox"
+                      checked={ttsEnabled}
+                      disabled={!voiceMasterEnabled}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setTtsEnabled(checked);
+                        if (!checked && activeTtsItem?.kind === 'chronicle') stopTts();
+                      }}
+                    />
+                    <span>每季自动朗读《沧澜编年史》</span>
+                  </label>
+                  <label className="audio-sub-check">
+                    <input
+                      type="checkbox"
+                      checked={secretTtsEnabled}
+                      disabled={!voiceMasterEnabled}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setSecretTtsEnabled(checked);
+                        if (!checked && activeTtsItem?.kind === 'secret_note') stopTts();
+                      }}
+                    />
+                    <span>国主密信分音色实时朗读</span>
+                  </label>
+                  <div className="audio-voice-row">
+                    <span>史官朗读音色</span>
+                    <select
+                      className="tts-voice-select"
+                      value={ttsVoice}
+                      disabled={!voiceMasterEnabled}
+                      onChange={(e) => {
+                        const nextVoice = e.target.value;
+                        setTtsVoice(nextVoice);
+                        if (activeTtsItem?.kind === 'chronicle' && ttsStatus === 'playing') {
+                          void speakChronicle(latestChronicle, nextVoice, true);
+                        }
+                      }}
+                      aria-label="史官朗读音色"
+                    >
+                      {TTS_VOICES.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div className="audio-section">
+                <div className="audio-section-head">
+                  <label className="audio-toggle-label">
+                    <input
+                      type="checkbox"
+                      checked={bgmEnabled}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setBgmEnabled(next);
+                        if (next) bgmRef.current?.tryStart();
+                      }}
+                    />
+                    <strong>背景音乐（8-bit 沧澜三国古韵 BGM）</strong>
+                  </label>
+                  <span className="audio-pct">{bgmEnabled ? `${bgmVolume}%` : '已关闭'}</span>
+                </div>
+                <div className="audio-slider-row">
+                  <span className="muted-tag">音量</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={bgmVolume}
+                    disabled={!bgmEnabled}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setBgmVolume(v);
+                      bgmRef.current?.tryStart();
+                    }}
+                    aria-label="背景音乐音量"
+                  />
+                </div>
+                <div className="audio-tip">
+                  采用经典 8-bit 东方五声音阶三声部实时合成；史官或国主朗读期间，BGM 将自动柔和压低避让人声。
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {savesOpen && (
         <div className="modal-backdrop" onClick={() => setSavesOpen(false)}>
