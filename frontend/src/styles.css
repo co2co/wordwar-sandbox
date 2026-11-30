@@ -1373,6 +1373,78 @@ body,
   font-weight: 600;
 }
 
+.era-pill {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(156, 61, 30, 0.86);
+  color: #fffaf0;
+  vertical-align: middle;
+}
+
+.council-card {
+  border-color: rgba(53, 102, 110, 0.35);
+  background: linear-gradient(180deg, rgba(244, 250, 249, 0.92), rgba(235, 244, 241, 0.85));
+}
+
+.council-card.passed {
+  border-color: rgba(156, 61, 30, 0.36);
+}
+
+.council-result-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+
+.council-result-tag.passed {
+  background: rgba(156, 61, 30, 0.16);
+  color: #9c3d1e;
+}
+
+.council-result-tag.rejected {
+  background: rgba(92, 111, 115, 0.18);
+  color: #3f4f52;
+}
+
+.council-outcome {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #2f2419;
+  margin-bottom: 6px;
+}
+
+.council-votes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.vote-chip {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.vote-chip.vote-yes {
+  background: rgba(53, 102, 110, 0.16);
+  color: #1f525a;
+}
+
+.vote-chip.vote-no {
+  background: rgba(156, 61, 30, 0.15);
+  color: #9c3d1e;
+}
+
+.vote-chip.vote-abstain {
+  background: rgba(110, 96, 78, 0.14);
+  color: #5b4d3e;
+}
+
 .card {
   box-shadow: 0 1px 4px rgba(56, 42, 24, 0.06);
 }

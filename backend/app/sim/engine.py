@@ -17,6 +17,8 @@ from ..mapgen.schemas import MapGraph, Province
 from .schemas import (
     AttackOrder,
     BattleRecord,
+    CouncilProposal,
+    CouncilVoteType,
     DiplomaticAction,
     HeroRecord,
     MonarchProfile,
@@ -170,6 +172,8 @@ _SUCCESSOR_GIVEN_POOL: list[str] = [
 
 POACH_COST = 250
 RANSOM_FEE = 350
+COUNCIL_INTERVAL = 8
+_REBEL_COLORS = ["#c86b5e", "#6d8fb0", "#a685b8", "#7aa686", "#c49a52"]
 
 INITIAL_HERO_PRESETS: dict[str, list[dict]] = {
     "nation_1": [
@@ -436,6 +440,43 @@ class SimulationSession:
                         q.append((next_sz, hops + 1))
         return sorted(targets)
 
+    def build_council_proposal(self, snap: TurnSnapshot) -> CouncilProposal | None:
+        """Build the Canglan Council agenda when the upcoming turn is a council turn (every 8 quarters)."""
+        next_turn = snap.turn + 1
+        alive = [n for n in snap.nations if n.is_alive and n.province_count > 0]
+        if next_turn <= 0 or next_turn % COUNCIL_INTERVAL != 0 or len(alive) < 3:
+            return None
+
+        total_land = max(1, len(self.land_ids))
+        top_nation = max(alive, key=lambda n: n.province_count)
+        if top_nation.province_count / total_land >= 0.35:
+            return CouncilProposal(
+                turn=next_turn,
+                kind="sanction_hegemon",
+                title=f"共讨霸主：{top_nation.name}",
+                description=f"{top_nation.name}疆域已占全图 {top_nation.province_count}/{total_land} 郡，提议诸侯联合讨伐以抑霸权！若通过，赞成国将对{top_nation.name}宣战且其信誉-10。",
+                target_nation_id=top_nation.id,
+            )
+
+        oathbreakers = [n for n in alive if n.reputation < 75]
+        if oathbreakers:
+            worst = min(oathbreakers, key=lambda n: n.reputation)
+            return CouncilProposal(
+                turn=next_turn,
+                kind="condemn_oathbreaker",
+                title=f"制裁失信国：{worst.name}",
+                description=f"{worst.name}屡次背约失信（信誉仅 {worst.reputation}），提议天下诸侯联合谴责制裁！若通过，{worst.name}国库减损、动荡飙升。",
+                target_nation_id=worst.id,
+            )
+
+        return CouncilProposal(
+            turn=next_turn,
+            kind="maritime_accord",
+            title="沧澜通商盟约",
+            description="天下诸侯共商开放海陆商路，提议缔结通商盟约！若通过，各国商贸获利、良港国库额外暴涨。",
+            target_nation_id=None,
+        )
+
     def build_candidates(self, snap: TurnSnapshot, nation_id: str) -> dict:
         """Build strict closed-set legal targets for a nation (shared by Mock AI and M3 LLM Monarch)."""
         owned_ids = [pid for pid, pd in snap.provinces.items() if pd.owner_id == nation_id]
@@ -517,6 +558,7 @@ class SimulationSession:
             if h.status == "active" and h.nation_id != nation_id and h.loyalty <= 68 and treasury >= POACH_COST
         ]
 
+        council_prop = self.build_council_proposal(snap)
         return {
             "owned_provinces": owned_ids,
             "land_targets": land_targets,
@@ -531,6 +573,7 @@ class SimulationSession:
             "build_hints": can_build,
             "captured_prisoners": captured_prisoners,
             "poachable_heroes": poachable_heroes,
+            "council_proposal": council_prop.model_dump() if council_prop else None,
         }
 
     def mock_decide(self, snap: TurnSnapshot, nation: NationSnapshot, candidates: dict, rng: np.random.Generator) -> NationOrder:
@@ -733,6 +776,30 @@ class SimulationSession:
             best_p = min(poachables, key=lambda x: x["loyalty"])
             poach_hero_id = best_p["hero_id"]
 
+        # 6. Rule AI Canglan Council voting
+        council_vote: CouncilVoteType | None = None
+        c_prop = candidates.get("council_proposal")
+        if isinstance(c_prop, dict):
+            c_kind = c_prop.get("kind")
+            c_tgt = c_prop.get("target_nation_id")
+            if c_tgt == nation.id:
+                council_vote = "no"
+            elif c_kind in ("sanction_hegemon", "condemn_oathbreaker") and c_tgt:
+                rel_t = diplo.get(c_tgt, "neutral")
+                if rel_t in ("allied", "vassal", "overlord"):
+                    council_vote = "no"
+                elif rel_t == "war" or nation.tier in ("weak", "medium") or "honorable" in traits:
+                    council_vote = "yes"
+                else:
+                    council_vote = "yes" if rng.random() < 0.6 else "abstain"
+            else:
+                if "mercantile" in traits or "benevolent" in traits or nation.archetype in ("东海海权岛国", "沿海商贸半岛"):
+                    council_vote = "yes"
+                elif "bellicose" in traits:
+                    council_vote = "no"
+                else:
+                    council_vote = "yes" if rng.random() < 0.65 else "abstain"
+
         return NationOrder(
             nation_id=nation.id,
             policy=policy,
@@ -744,6 +811,7 @@ class SimulationSession:
             build=build_choice,
             prisoner_action=prisoner_action,
             poach_hero_id=poach_hero_id,
+            council_vote=council_vote,
             edict=edict,
         )
 
@@ -786,7 +854,9 @@ class SimulationSession:
         battles: list[BattleRecord] = []
         hostile_pairs: set[tuple[str, str]] = set()
         capital_fallen_nations: set[str] = set()
+        succession_nations: set[str] = set()
         last_conqueror: dict[str, str] = {}
+        council_result: CouncilProposal | None = self.build_council_proposal(prev)
 
         # Expire truces
         for pair in list(self.truces.keys()):
@@ -996,6 +1066,71 @@ class SimulationSession:
                             text=f"{actor.name}试图重金策反{old_name}的{ph.name}遭到婉拒，但暗中已埋下猜忌。",
                             nation_ids=[nid], major=False,
                         ))
+
+        # 2.9 Canglan Council Resolution (every 8 quarters when >=3 nations alive)
+        if council_result is not None:
+            yes_ids: list[str] = []
+            no_ids: list[str] = []
+            for n in nations:
+                if not n.is_alive:
+                    continue
+                v = orders.get(n.id).council_vote if n.id in orders else None
+                vote: CouncilVoteType = v if v in ("yes", "no", "abstain") else "abstain"
+                council_result.votes[n.id] = vote
+                if vote == "yes":
+                    yes_ids.append(n.id)
+                elif vote == "no":
+                    no_ids.append(n.id)
+
+            passed = len(yes_ids) > len(no_ids)
+            council_result.passed = passed
+            yes_names = "、".join(nation_map[i].name for i in yes_ids) or "无"
+            no_names = "、".join(nation_map[i].name for i in no_ids) or "无"
+
+            if passed:
+                if council_result.kind == "sanction_hegemon" and council_result.target_nation_id in nation_map:
+                    tgt = nation_map[council_result.target_nation_id]
+                    tgt.reputation = max(0, tgt.reputation - 10)
+                    for yid in yes_ids:
+                        if yid == tgt.id:
+                            continue
+                        diplo[yid][tgt.id] = "war"
+                        diplo[tgt.id][yid] = "war"
+                        hostile_pairs.add((yid, tgt.id))
+                    council_result.outcome_text = (
+                        f"会盟通过「{council_result.title}」（赞成:{yes_names}；反对:{no_names}）！"
+                        f"赞成诸侯联合对{tgt.name}宣战讨逆，{tgt.name}信誉降至 {tgt.reputation}。"
+                    )
+                elif council_result.kind == "condemn_oathbreaker" and council_result.target_nation_id in nation_map:
+                    tgt = nation_map[council_result.target_nation_id]
+                    tgt.treasury = max(0, tgt.treasury - 350)
+                    for pid, pd in provs.items():
+                        if pd.owner_id == tgt.id:
+                            pd.unrest = min(95, pd.unrest + 10)
+                    council_result.outcome_text = (
+                        f"会盟通过「{council_result.title}」（赞成:{yes_names}；反对:{no_names}）！"
+                        f"{tgt.name}遭诸侯联合封锁制裁，国库折损 350、举国动荡大增。"
+                    )
+                else:
+                    for n in nations:
+                        if not n.is_alive:
+                            continue
+                        has_port = any(self.prov_static[pid].is_port for pid, pd in provs.items() if pd.owner_id == n.id)
+                        n.treasury += 320 if has_port else 180
+                    council_result.outcome_text = (
+                        f"会盟通过「{council_result.title}」（赞成:{yes_names}；反对:{no_names}）！"
+                        f"沧澜海陆商路大开，天下诸侯国库喜获通商红利。"
+                    )
+            else:
+                council_result.outcome_text = (
+                    f"沧澜会盟否决了「{council_result.title}」（赞成 {len(yes_ids)} 票，反对 {len(no_ids)} 票），诸侯不欢而散。"
+                )
+
+            events.append(SimEvent(
+                turn=next_turn, year=next_year, season=next_season, kind="council",
+                text=f"【沧澜会盟】{council_result.outcome_text}",
+                nation_ids=[n.id for n in nations if n.is_alive], major=True,
+            ))
 
         # 3. Domestic Production, Season Yields, Control & Unrest, Recruitment
         food_mult = 1.45 if next_season == "autumn" else (1.10 if next_season == "spring" else 0.90)
@@ -1481,6 +1616,7 @@ class SimulationSession:
                     old_m = n.monarch
                     new_m = create_successor_monarch(n.id, old_m, rng)
                     n.monarch = new_m
+                    succession_nations.add(n.id)
                     for pid in owned:
                         provs[pid].control = max(25, provs[pid].control - 5)
                         provs[pid].unrest = min(95, provs[pid].unrest + 6)
@@ -1512,6 +1648,241 @@ class SimulationSession:
                 round(sum(self.prov_static[pid].center[1] for pid in owned) / len(owned), 1),
             ]
 
+        # 6.6 Empire Schism / Regional Secession (breaks late-game snowballing when unstable)
+        schism_happened = False
+        for n in list(nations):
+            if not n.is_alive or n.province_count < 8:
+                continue
+            high_risk = (n.unrest >= 55 and n.control <= 55) or (
+                n.id in succession_nations and n.unrest >= 48 and n.control <= 60
+            )
+            if not high_risk or rng.random() >= 0.30:
+                continue
+            owned = [pid for pid, pd in provs.items() if pd.owner_id == n.id]
+            cap_xy = self.prov_static[n.capital_province_id].center if n.capital_province_id in self.prov_static else [0.0, 0.0]
+            non_cap = [pid for pid in owned if pid != n.capital_province_id]
+            if len(non_cap) < 3:
+                continue
+            # Pick farthest frontier province as secession seed and BFS ~40% of territory
+            seed_pid = max(
+                non_cap,
+                key=lambda pid: math.hypot(
+                    self.prov_static[pid].center[0] - cap_xy[0],
+                    self.prov_static[pid].center[1] - cap_xy[1],
+                ),
+            )
+            target_cnt = max(3, int(round(len(owned) * 0.38)))
+            owned_set = set(non_cap)
+            rebel_provs: list[str] = [seed_pid]
+            q = deque([seed_pid])
+            seen = {seed_pid}
+            while q and len(rebel_provs) < target_cnt:
+                cur = q.popleft()
+                for nb in self.prov_static[cur].neighbors:
+                    if nb in owned_set and nb not in seen:
+                        seen.add(nb)
+                        rebel_provs.append(nb)
+                        q.append(nb)
+                        if len(rebel_provs) >= target_cnt:
+                            break
+            # If frontier provinces are fragmented exclaves, fill remaining by nearest to seed_pid
+            if len(rebel_provs) < target_cnt:
+                seed_xy = self.prov_static[seed_pid].center
+                rest = sorted(
+                    (pid for pid in non_cap if pid not in seen),
+                    key=lambda pid: math.hypot(
+                        self.prov_static[pid].center[0] - seed_xy[0],
+                        self.prov_static[pid].center[1] - seed_xy[1],
+                    ),
+                )
+                for pid in rest:
+                    rebel_provs.append(pid)
+                    if len(rebel_provs) >= target_cnt:
+                        break
+            if len(rebel_provs) < 3:
+                continue
+
+            # Reuse a dead nation slot if available; otherwise spawn a new splinter regime
+            dead_slot = next((dn for dn in nations if not dn.is_alive), None)
+            if dead_slot is not None:
+                splinter = dead_slot
+                splinter.is_alive = True
+                splinter.reputation = 90
+                splinter.laws = []
+                splinter.buildings = []
+                splinter.monarch = create_successor_monarch(splinter.id, splinter.monarch, rng)
+                splinter.last_edict = f"趁{n.name}内乱起兵复国，誓要夺回故土！"
+                splinter_title = f"复国势力{splinter.name}"
+            else:
+                rebel_idx = sum(1 for x in nations if x.id.startswith("rebel_")) + 1
+                rid = f"rebel_{rebel_idx}"
+                dir_prefix = "北" if self.prov_static[seed_pid].center[1] < cap_xy[1] else "南"
+                rname = f"{dir_prefix}{n.short_name}"
+                splinter = NationSnapshot(
+                    id=rid,
+                    name=rname,
+                    short_name=rname[0],
+                    archetype="割据新藩",
+                    tier="medium",
+                    color=_REBEL_COLORS[(rebel_idx - 1) % len(_REBEL_COLORS)],
+                    capital_province_id=seed_pid,
+                    treasury=0,
+                    food=0,
+                    manpower=0,
+                    control=65,
+                    unrest=20,
+                    province_count=0,
+                    label_pos=list(self.prov_static[seed_pid].center),
+                    is_alive=True,
+                    last_policy="recruit",
+                    last_edict=f"不满{n.name}暴政，举兵割据自立！",
+                    reputation=85,
+                    monarch=create_successor_monarch(rid, None, rng),
+                )
+                nations.append(splinter)
+                nation_map[rid] = splinter
+                diplo[rid] = {}
+                for other in nations:
+                    if other.id != rid:
+                        diplo[rid][other.id] = "neutral"
+                        diplo.setdefault(other.id, {})[rid] = "neutral"
+                splinter_title = f"割据新藩{splinter.name}"
+
+            # Transfer territory, 35% treasury/food, set capital & declare war on parent
+            split_gold = int(n.treasury * 0.35)
+            split_food = int(n.food * 0.35)
+            n.treasury = max(0, n.treasury - split_gold)
+            n.food = max(0, n.food - split_food)
+            splinter.treasury = max(500, split_gold)
+            splinter.food = max(800, split_food)
+
+            for rpid in rebel_provs:
+                provs[rpid].owner_id = splinter.id
+                provs[rpid].is_capital = False
+                provs[rpid].control = 72
+                provs[rpid].unrest = 18
+            new_cap = max(rebel_provs, key=lambda pid: provs[pid].development)
+            provs[new_cap].is_capital = True
+            splinter.capital_province_id = new_cap
+            diplo[splinter.id][n.id] = "war"
+            diplo[n.id][splinter.id] = "war"
+
+            # Spawn a rebel general if splinter has no active general
+            if not any(h.status == "active" and h.nation_id == splinter.id and h.role == "general" for h in heroes):
+                heroes.append(
+                    HeroRecord(
+                        id=f"hero_{splinter.id}_t{next_turn}",
+                        name=f"{splinter.monarch.name[0] if splinter.monarch else '陈'}破虏",
+                        title="起义都督",
+                        role="general",
+                        nation_id=splinter.id,
+                        valor=87,
+                        wit=76,
+                        loyalty=92,
+                        status="active",
+                    )
+                )
+
+            # Recompute aggregates for both parent and splinter
+            for target_n in (n, splinter):
+                t_owned = [pid for pid, pd in provs.items() if pd.owner_id == target_n.id]
+                target_n.province_count = len(t_owned)
+                if t_owned:
+                    target_n.manpower = sum(provs[pid].garrison for pid in t_owned)
+                    target_n.control = int(round(sum(provs[pid].control for pid in t_owned) / len(t_owned)))
+                    target_n.unrest = int(round(sum(provs[pid].unrest for pid in t_owned) / len(t_owned)))
+                    target_n.label_pos = [
+                        round(sum(self.prov_static[pid].center[0] for pid in t_owned) / len(t_owned), 1),
+                        round(sum(self.prov_static[pid].center[1] for pid in t_owned) / len(t_owned), 1),
+                    ]
+
+            events.append(SimEvent(
+                turn=next_turn, year=next_year, season=next_season, kind="schism",
+                text=(
+                    f"【藩镇割据】{n.name}内政失控、民怨沸腾，边陲 {len(rebel_provs)} 郡群起反叛！"
+                    f"{splinter_title}于{self.prov_static[new_cap].name}自立称雄，与{n.name}爆发内战！"
+                ),
+                nation_ids=[n.id, splinter.id], major=True,
+            ))
+            schism_happened = True
+            break  # At most one schism per quarter
+
+        # 6.7 AI Historical Storyteller (RimWorld-style tension pacing, zero player intervention)
+        alive_nations = [n for n in nations if n.is_alive and n.province_count > 0]
+        total_land = max(1, len(self.land_ids))
+        quiet_streak = 0
+        if not battles:
+            quiet_streak = 1
+            for hist_snap in reversed(self.history[-4:]):
+                if not hist_snap.battles:
+                    quiet_streak += 1
+                else:
+                    break
+
+        if quiet_streak >= 4 and len(alive_nations) >= 2:
+            if rng.random() < 0.5:
+                # Drought / grain tension pushes nations to compete for resources
+                target_n = alive_nations[int(rng.integers(0, len(alive_nations)))]
+                target_n.food = max(200, target_n.food - 450)
+                for pid, pd in provs.items():
+                    if pd.owner_id == target_n.id:
+                        pd.unrest = min(90, pd.unrest + 6)
+                events.append(SimEvent(
+                    turn=next_turn, year=next_year, season=next_season, kind="narrative",
+                    text=f"【天道叙事·大旱争粮】连年承平突遇天旱，{target_n.name}粮仓锐减、边境骚动，天下暗流涌动！",
+                    nation_ids=[target_n.id], major=True,
+                ))
+            else:
+                port_nations = [
+                    an for an in alive_nations
+                    if any(self.prov_static[pid].is_port for pid, pd in provs.items() if pd.owner_id == an.id)
+                ]
+                for pn in port_nations:
+                    pn.treasury += 260
+                if port_nations:
+                    events.append(SimEvent(
+                        turn=next_turn, year=next_year, season=next_season, kind="narrative",
+                        text=f"【天道叙事·海峡商潮】{self.map.sea_name}迎来百年罕见商潮，沿海诸国国库暴涨，海权争夺一触即发！",
+                        nation_ids=[pn.id for pn in port_nations], major=True,
+                    ))
+        elif len(alive_nations) >= 3 and next_turn % 3 == 0:
+            hegemon = max(alive_nations, key=lambda x: x.province_count)
+            if hegemon.province_count / total_land >= 0.45 and rng.random() < 0.45:
+                h_owned = [pid for pid, pd in provs.items() if pd.owner_id == hegemon.id and pid != hegemon.capital_province_id]
+                for pid in h_owned[: max(2, len(h_owned) // 3)]:
+                    provs[pid].control = max(30, provs[pid].control - 8)
+                    provs[pid].unrest = min(92, provs[pid].unrest + 8)
+                for other in alive_nations:
+                    if other.id != hegemon.id:
+                        other.treasury += 200
+                        other.food += 300
+                events.append(SimEvent(
+                    turn=next_turn, year=next_year, season=next_season, kind="narrative",
+                    text=(
+                        f"【天道叙事·盛极而衰】{hegemon.name}一家独大引发边镇离心，疆域管理渐显疲态；"
+                        f"其余诸侯危机感爆棚，纷纷整合资源筹备反扑！"
+                    ),
+                    nation_ids=[hegemon.id], major=True,
+                ))
+
+        # 6.8 Historical Era Progression
+        max_share = max((n.province_count / total_land for n in alive_nations), default=0.0)
+        if len(alive_nations) <= 3 or schism_happened or prev.era == "乱世决战":
+            next_era = "乱世决战"
+        elif max_share >= 0.40:
+            next_era = "霸主临朝"
+        elif next_turn >= 8 or len(battles) >= 2:
+            next_era = "合纵争霸"
+        else:
+            next_era = "群雄初起"
+
+        if next_era != prev.era:
+            events.append(SimEvent(
+                turn=next_turn, year=next_year, season=next_season, kind="narrative",
+                text=f"【时代更迭】沧澜域正式步入「{next_era}」时代！",
+                nation_ids=[], major=True,
+            ))
+
         snap = TurnSnapshot(
             turn=next_turn,
             year=next_year,
@@ -1523,6 +1894,8 @@ class SimulationSession:
             events=events,
             pacts=pacts,
             heroes=heroes,
+            era=next_era,
+            council=council_result,
             has_major_event=any(e.major for e in events),
         )
         self.history.append(snap)

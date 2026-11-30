@@ -191,6 +191,10 @@ def parse_monarch_order_json(
     poach_raw = str(obj.get("poach_hero_id") or "").strip()
     poach_hero_id = poach_raw if poach_raw in valid_poach_ids else None
 
+    council_vote = None
+    if candidates.get("council_proposal"):
+        council_vote = _normalize_enum(obj.get("council_vote"), {"yes", "no", "abstain"})
+
     # Optional: secret_note (must target a valid diplomatic nation; optional pact sub-object)
     secret_note: dict[str, Any] | None = None
     sn_raw = obj.get("secret_note")
@@ -224,6 +228,7 @@ def parse_monarch_order_json(
         build=build_choice,
         prisoner_action=prisoner_action,
         poach_hero_id=poach_hero_id,
+        council_vote=council_vote,  # type: ignore[arg-type]
         edict=edict,
         memory=memory_note,
     )
@@ -305,8 +310,16 @@ def _build_nation_brief(
         else ""
     )
 
+    council_prop = sess.build_council_proposal(snap)
+    council_line = (
+        f"【本季召开沧澜会盟】议题：{council_prop.title} —— {council_prop.description}（请在 council_vote 投 yes/no/abstain）\n"
+        if council_prop
+        else ""
+    )
+
     return (
-        f"当前时间：第 {snap.year} 年 · {SEASON_CN[snap.season]}（第 {snap.turn} 季）\n"
+        f"当前时间：第 {snap.year} 年 · {SEASON_CN[snap.season]}（第 {snap.turn} 季）| 当前时代：{snap.era}\n"
+        f"{council_line}"
         f"{monarch_line}"
         f"本国：{nation.name}（{nation.archetype}）| 领土 {nation.province_count} 郡 | 总兵力 {nation.manpower} | "
         f"国库 {nation.treasury}（上季{nation.gold_delta:+d}） | 粮仓 {nation.food}（上季{nation.food_delta:+d}） | 平均控制力 {nation.control}% | 动荡度 {nation.unrest}%\n"
@@ -630,7 +643,7 @@ def iter_llm_quarter_events(
                 append_turn_memory(n.id, sess.sim_id, new_snap.turn, season_label, note, runtime_dir=runtime_dir)
 
     for ev in new_snap.events:
-        if ev.kind in ("betrayal", "succession", "pact", "hero") and ev.major:
+        if ev.kind in ("betrayal", "succession", "pact", "hero", "council", "schism") and ev.major:
             for rel_nid in ev.nation_ids:
                 append_turn_memory(rel_nid, sess.sim_id, new_snap.turn, season_label, ev.text, runtime_dir=runtime_dir)
         if ev.major:

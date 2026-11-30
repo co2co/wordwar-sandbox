@@ -67,6 +67,17 @@ export interface HeroRecord {
   wins: number;
 }
 
+export interface CouncilProposal {
+  turn: number;
+  kind: 'sanction_hegemon' | 'condemn_oathbreaker' | 'maritime_accord';
+  title: string;
+  description: string;
+  target_nation_id?: string | null;
+  votes: Record<string, 'yes' | 'no' | 'abstain'>;
+  passed?: boolean | null;
+  outcome_text: string;
+}
+
 export interface SecretPact {
   id: string;
   kind: 'joint_attack' | 'non_aggression';
@@ -174,6 +185,8 @@ export interface TurnSnapshot {
   events: SimEvent[];
   pacts?: SecretPact[];
   heroes?: HeroRecord[];
+  era?: string;
+  council?: CouncilProposal | null;
   has_major_event: boolean;
 }
 

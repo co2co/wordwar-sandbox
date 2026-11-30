@@ -134,6 +134,7 @@ def assemble_monarch_messages(
         "- enact_law 可选，填 can_enact_laws 里的一个法典 ID（如 \"conscription\"）或 null；repeal_law 可选，填 can_repeal_laws 里的 ID 或 null；build 可选，填 can_build 里的一个基建 ID（如 \"armory\"）或 null。\n"
         "- prisoner_action 可选：若 captured_prisoners 非空，可填 {\"hero_id\":\"...\",\"action\":\"recruit|execute|ransom\"}（劝降/斩杀/索赎金350）或 null。\n"
         "- poach_hero_id 可选：若 poachable_heroes 非空且国库>=250，可填其中一个 hero_id 花250钱重金策反敌国低忠诚名臣，或 null。\n"
+        "- council_vote 可选：若 council_proposal 非空（本季召开沧澜会盟），必须表态填 \"yes\"（赞成）/ \"no\"（反对）/ \"abstain\"（弃权），非会盟季填 null。\n"
         "- edict 必填，30 字以内的本季公开表态，必须用大白话直接说清楚打算干什么（例：「先把国内动荡压下去，同时找东澜结盟防着大渊」），严禁文言文！\n"
         "- secret_note 可选，给某一国的私密密信 {\"to\":\"nation_id\",\"text\":\"...\"} 或 null，必须用现代大白话直白沟通，严禁文言文！\n"
         "  若想在密信中附带可追踪的私下密约，可加可选字段 pact：{\"to\":\"nation_id\",\"text\":\"...\",\"pact\":{\"kind\":\"joint_attack\",\"target\":\"第三方nation_id\"}}（约定两季内共击第三方）或 {\"kind\":\"non_aggression\"}（约定两季内互不侵犯）；引擎会自动追踪履约与背刺并影响天下信誉。\n"

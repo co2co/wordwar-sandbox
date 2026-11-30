@@ -984,6 +984,7 @@ export const App: React.FC = () => {
                 <div className="season-banner-overlay">
                   <div className="season-banner-title">
                     第 {viewedSnap.year} 年 · {SEASON_CN[viewedSnap.season]}
+                    {viewedSnap.era && <span className="era-pill">{viewedSnap.era}</span>}
                   </div>
                   <div className="season-banner-sub">{SEASON_HINT[viewedSnap.season]}</div>
                 </div>
@@ -1073,6 +1074,27 @@ export const App: React.FC = () => {
                       </div>
                     ))
                   )}
+                </div>
+              </section>
+            )}
+
+            {/* Canglan Council Resolution Card (when a council convened this quarter) */}
+            {viewedSnap?.council && (
+              <section className={`card council-card ${viewedSnap.council.passed ? 'passed' : 'rejected'}`}>
+                <div className="card-title">
+                  <span>沧澜会盟 · {viewedSnap.council.title}</span>
+                  <span className={`council-result-tag ${viewedSnap.council.passed ? 'passed' : 'rejected'}`}>
+                    {viewedSnap.council.passed ? '表决通过' : '表决否决'}
+                  </span>
+                </div>
+                <div className="council-outcome">{viewedSnap.council.outcome_text}</div>
+                <div className="council-votes">
+                  {Object.entries(viewedSnap.council.votes).map(([nid, vote]) => (
+                    <span key={nid} className={`vote-chip vote-${vote}`}>
+                      {nationById.get(nid)?.name ?? nid}:
+                      {vote === 'yes' ? '赞成' : vote === 'no' ? '反对' : '弃权'}
+                    </span>
+                  ))}
                 </div>
               </section>
             )}

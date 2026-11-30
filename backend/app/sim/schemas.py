@@ -14,6 +14,19 @@ PactStatus = Literal["active", "fulfilled", "betrayed", "expired"]
 HeroRole = Literal["general", "strategist"]
 HeroStatus = Literal["active", "captured", "dead"]
 PrisonerActionType = Literal["recruit", "execute", "ransom"]
+CouncilVoteType = Literal["yes", "no", "abstain"]
+CouncilKind = Literal["sanction_hegemon", "condemn_oathbreaker", "maritime_accord"]
+
+
+class CouncilProposal(BaseModel):
+    turn: int
+    kind: CouncilKind
+    title: str
+    description: str
+    target_nation_id: str | None = None
+    votes: dict[str, CouncilVoteType] = Field(default_factory=dict)
+    passed: bool | None = None
+    outcome_text: str = ""
 
 
 class MonarchProfile(BaseModel):
@@ -80,6 +93,7 @@ class NationOrder(BaseModel):
     build: str | None = None
     prisoner_action: PrisonerDecision | None = None
     poach_hero_id: str | None = None
+    council_vote: CouncilVoteType | None = None
     edict: str = ""
     memory: str = ""
 
@@ -117,6 +131,9 @@ class SimEvent(BaseModel):
         "pact",
         "betrayal",
         "hero",
+        "council",
+        "schism",
+        "narrative",
     ]
     text: str
     nation_ids: list[str] = Field(default_factory=list)
@@ -169,6 +186,8 @@ class TurnSnapshot(BaseModel):
     events: list[SimEvent] = Field(default_factory=list)
     pacts: list[SecretPact] = Field(default_factory=list)
     heroes: list[HeroRecord] = Field(default_factory=list)
+    era: str = "群雄初起"
+    council: CouncilProposal | None = None
     has_major_event: bool = False
 
 
