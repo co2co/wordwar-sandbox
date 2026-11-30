@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { getAvatarUrl } from '../assets/artAssets';
 
 interface PortraitBadgeProps {
@@ -27,10 +27,16 @@ export const PortraitBadge: React.FC<PortraitBadgeProps> = ({
 }) => {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     setFailed(false);
-    setLoaded(false);
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
   }, [entityId]);
 
   const radius = shape === 'circle' ? '50%' : '8px';
@@ -52,9 +58,9 @@ export const PortraitBadge: React.FC<PortraitBadgeProps> = ({
       </span>
       {!failed && (
         <img
+          ref={imgRef}
           src={getAvatarUrl(entityId)}
           alt={fallbackText}
-          loading="lazy"
           decoding="async"
           className="portrait-img"
           style={{ borderRadius: radius }}

@@ -121,11 +121,25 @@ function bootCoreAssets() {
   });
 }
 
+function normalizeAvatarId(entityId: string): string {
+  // 裂土割据产生的新国（rebel_1, rebel_2, ...）循环映射至 4 张专属藩镇雄主立绘，永不缺图
+  const m = /^rebel_(\d+)$/.exec(entityId);
+  if (m) {
+    const idx = ((parseInt(m[1], 10) - 1) % 4) + 1;
+    return `rebel_${idx}`;
+  }
+  return entityId;
+}
+
 export function ensureAvatarPreloaded(entityIds: string[]) {
   bootCoreAssets();
   for (const id of entityIds) {
     if (!id) continue;
-    loadAsync(`/assets/avatars/${encodeURIComponent(id)}.webp`, (img) => avatarImages.set(id, img));
+    const mapped = normalizeAvatarId(id);
+    loadAsync(`/assets/avatars/${encodeURIComponent(mapped)}.webp`, (img) => {
+      avatarImages.set(id, img);
+      if (mapped !== id) avatarImages.set(mapped, img);
+    });
   }
 }
 
@@ -138,7 +152,7 @@ export function subscribeArtAssets(entityIds: string[], onUpdate: () => void): (
 }
 
 export function getAvatarImage(entityId: string): HTMLImageElement | undefined {
-  return avatarImages.get(entityId);
+  return avatarImages.get(entityId) ?? avatarImages.get(normalizeAvatarId(entityId));
 }
 
 export function getUiImage(key: UiAssetKey): HTMLImageElement | undefined {
@@ -158,7 +172,7 @@ export function getWorldMapImage(): HTMLImageElement | null {
 }
 
 export function getAvatarUrl(entityId: string): string {
-  return `/assets/avatars/${encodeURIComponent(entityId)}.webp`;
+  return `/assets/avatars/${encodeURIComponent(normalizeAvatarId(entityId))}.webp`;
 }
 
 export function getSceneUrl(key: SceneAssetKey): string {
