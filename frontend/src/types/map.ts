@@ -4,6 +4,8 @@ export type TerrainType =
   | 'mountain'
   | 'forest'
   | 'marsh'
+  | 'steppe'
+  | 'desert'
   | 'island'
   | 'sea';
 
@@ -32,6 +34,10 @@ export interface Province {
   is_capital: boolean;
   is_port: boolean;
   is_chokepoint: boolean;
+  landmark?: 'fortress' | 'granary' | 'gold_port' | 'imperial_seat' | null;
+  landmark_name?: string;
+  resource?: 'horses' | 'iron' | 'salt' | 'timber' | null;
+  resource_name?: string;
   center: [number, number];
   rings: number[][][];
   elevation: number;
@@ -39,6 +45,7 @@ export interface Province {
   control: number;
   unrest: number;
   garrison: number;
+  is_isolated?: boolean;
   food_yield: number;
   gold_yield: number;
   neighbors: string[];
@@ -146,6 +153,7 @@ export interface ProvinceDynamic {
   control: number;
   unrest: number;
   garrison: number;
+  is_isolated?: boolean;
 }
 
 export interface BattleRecord {

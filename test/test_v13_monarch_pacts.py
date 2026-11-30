@@ -88,7 +88,8 @@ def test_pact_direct_betrayal_penalizes_reputation():
     }
     snap = sess.step_one_quarter(orders_override=orders, new_pacts=[pact])
     n1 = next(n for n in snap.nations if n.id == "nation_1")
-    assert n1.reputation == 75
+    # -25 betrayal penalty (plus optional +2 if nation_1 holds imperial_seat landmark)
+    assert n1.reputation in (75, 77)
     assert any(ev.kind == "betrayal" and "【背刺丑闻】" in ev.text for ev in snap.events)
     assert any(p.id == "p_non_agg" and p.status == "betrayed" for p in snap.pacts)
 

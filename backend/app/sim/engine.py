@@ -115,6 +115,8 @@ TERRAIN_DEF_BONUS = {
     "mountain": 1.48,
     "forest": 1.20,
     "marsh": 1.24,
+    "steppe": 0.94,
+    "desert": 1.32,
     "island": 1.28,
     "sea": 1.00,
 }
@@ -277,6 +279,11 @@ class SimulationSession:
         self.map = map_graph
         self.prov_static: dict[str, Province] = {p.id: p for p in map_graph.provinces}
         self.land_ids: list[str] = [p.id for p in map_graph.provinces if p.kind == "land"]
+        self.river_edges: set[tuple[str, str]] = {
+            (e.source, e.target) if e.source < e.target else (e.target, e.source)
+            for e in map_graph.edges
+            if e.kind == "river"
+        }
 
         # Build initial snapshot (turn 0: Year 1 Spring)
         init_provs: dict[str, ProvinceDynamic] = {}
@@ -1414,7 +1421,14 @@ class SimulationSession:
                 if def_id is not None and pre_turn_owner == def_id:
                     hostile_pairs.add((nid, def_id))
 
+                atk_res = {self.prov_static[pid].resource for pid, pd in provs.items() if pd.owner_id == nid and self.prov_static[pid].resource}
+                def_res = {self.prov_static[pid].resource for pid, pd in provs.items() if def_id and pd.owner_id == def_id and self.prov_static[pid].resource}
+
                 atk_mult = 1.0
+                if not atk.is_naval and "horses" in atk_res:
+                    atk_mult += 0.10
+                if atk.is_naval and "timber" in atk_res:
+                    atk_mult += 0.12
                 if atk_gen is not None:
                     atk_mult += max(0.04, (atk_gen.valor - 60) * 0.004)
                 if "bellicose" in atk_traits:
@@ -1426,7 +1440,22 @@ class SimulationSession:
                 if atk.is_naval and "maritime_trade" in atk_laws:
                     atk_mult += 0.12
 
+                edge_pair = (
+                    (atk.from_province_id, atk.target_province_id)
+                    if atk.from_province_id < atk.target_province_id
+                    else (atk.target_province_id, atk.from_province_id)
+                )
+                is_river_crossing = (not atk.is_naval) and (edge_pair in self.river_edges)
+                if is_river_crossing and next_season != "winter":
+                    atk_mult *= 0.85  # River crossing penalty; frozen in winter allows ice-crossing surprise!
+
                 def_mult = TERRAIN_DEF_BONUS.get(dst_static.terrain, 1.0)
+                if "iron" in def_res:
+                    def_mult += 0.08
+                if dst_static.is_chokepoint:
+                    def_mult += 0.25  # Rare strategic pass fortification bonus
+                if dst_static.landmark == "fortress":
+                    def_mult += 0.35
                 if def_gen is not None:
                     def_mult += max(0.04, (def_gen.valor - 60) * 0.0035)
                 if "cautious" in def_traits:
@@ -1467,11 +1496,13 @@ class SimulationSession:
                     lead_str = f"大将{atk_gen.name}率兵" if atk_gen else "派兵"
                     if atk_gen:
                         atk_gen.wins += 1
+                    move_verb = "渡海" if atk.is_naval else ("踏冰渡河" if (is_river_crossing and next_season == "winter") else "")
+                    lm_suffix = f"【夺取{dst_static.landmark_name}！】" if dst_static.landmark_name else ""
                     events.append(SimEvent(
                         turn=next_turn, year=next_year, season=next_season, kind="capture",
-                        text=f"{attacker.name}{lead_str}{'渡海' if atk.is_naval else ''}拿下了{dst_static.name}（原属{old_owner_name}）！",
+                        text=f"{attacker.name}{lead_str}{move_verb}拿下了{dst_static.name}（原属{old_owner_name}）！{lm_suffix}",
                         nation_ids=[x for x in [nid, def_id] if x],
-                        major=(def_id is not None),
+                        major=(def_id is not None or bool(dst_static.landmark)),
                     ))
                     # Battlefield hero capture / KIA roll on defeated defender's general
                     if def_gen is not None and def_id is not None:
@@ -1649,6 +1680,58 @@ class SimulationSession:
                 provs[new_cap].is_capital = True
                 n.capital_province_id = new_cap
 
+            # 6.2 Supply Line & Isolated Enclave Penalty (cutting off behind a pass drains control/unrest/garrison)
+            owned_set = set(owned)
+            supplied: set[str] = {n.capital_province_id}
+            q_sup = deque([n.capital_province_id])
+            visited_seas: set[str] = set()
+            while q_sup:
+                cur_id = q_sup.popleft()
+                cur_static = self.prov_static[cur_id]
+                for nb in cur_static.neighbors:
+                    if nb in owned_set and nb not in supplied:
+                        supplied.add(nb)
+                        q_sup.append(nb)
+                # Maritime supply via own ports through connected sea zones
+                if cur_static.is_port:
+                    sea_q = deque(s for s in cur_static.sea_neighbors if s not in visited_seas)
+                    while sea_q:
+                        sid = sea_q.popleft()
+                        if sid in visited_seas:
+                            continue
+                        visited_seas.add(sid)
+                        s_static = self.prov_static.get(sid)
+                        if not s_static:
+                            continue
+                        for snb in s_static.sea_neighbors:
+                            if snb not in visited_seas:
+                                sea_q.append(snb)
+                        for p_land in s_static.neighbors:
+                            if p_land in owned_set and p_land not in supplied:
+                                supplied.add(p_land)
+                                q_sup.append(p_land)
+
+            newly_isolated_names: list[str] = []
+            for pid in owned:
+                pd = provs[pid]
+                was_iso = pd.is_isolated
+                if pid not in supplied:
+                    pd.is_isolated = True
+                    pd.control = max(15, pd.control - 6)
+                    pd.unrest = min(95, pd.unrest + 8)
+                    pd.garrison = max(200, int(pd.garrison * 0.92))
+                    if not was_iso:
+                        newly_isolated_names.append(self.prov_static[pid].name)
+                else:
+                    pd.is_isolated = False
+            if newly_isolated_names:
+                iso_str = "、".join(newly_isolated_names[:3])
+                events.append(SimEvent(
+                    turn=next_turn, year=next_year, season=next_season, kind="war",
+                    text=f"【后路断绝】{n.name}的{iso_str}与都城补给线被切断沦为孤地，控制力骤降、军心动荡！",
+                    nation_ids=[n.id], major=True,
+                ))
+
             # 6.5 Monarch Aging & Succession (Light CK3 lifecycle)
             if n.monarch is not None:
                 if next_season == "spring":
@@ -1680,6 +1763,12 @@ class SimulationSession:
                         ),
                         nation_ids=[n.id], major=True,
                     ))
+
+            # Imperial Seat landmark aura: +2 reputation & +2 national control per quarter
+            if any(self.prov_static[pid].landmark == "imperial_seat" for pid in owned):
+                n.reputation = min(100, n.reputation + 2)
+                for pid in owned:
+                    provs[pid].control = min(98, provs[pid].control + 2)
 
             n.manpower = sum(provs[pid].garrison for pid in owned)
             n.control = int(round(sum(provs[pid].control for pid in owned) / len(owned)))

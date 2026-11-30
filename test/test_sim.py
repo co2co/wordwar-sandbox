@@ -153,9 +153,12 @@ def test_combat_phase_blocks_attacks_after_same_turn_truce():
     assert pair is not None
     src_pid, n1_id, dst_pid, n2_id = pair
 
-    # Put n1 and n2 at war, make n2 eager to accept peace (high unrest & lower manpower)
+    # Put n1 and n2 at war, make n2 eager to accept peace (2-front war + high unrest & lower manpower -> accept_p=0.95)
     snap.diplomacy[n1_id][n2_id] = "war"
     snap.diplomacy[n2_id][n1_id] = "war"
+    other_id = next(n.id for n in snap.nations if n.id not in (n1_id, n2_id))
+    snap.diplomacy[other_id][n2_id] = "war"
+    snap.diplomacy[n2_id][other_id] = "war"
     snap.provinces[src_pid].garrison = 4000
     snap.provinces[dst_pid].garrison = 500
     for n in snap.nations:
@@ -180,6 +183,13 @@ def test_combat_phase_blocks_attacks_after_same_turn_truce():
             diplomacy=[],
             attacks=[AttackOrder(from_province_id=dst_pid, target_province_id=src_pid, troops=400, is_naval=False)],
             edict="测试停战拦截",
+        ),
+        other_id: NationOrder(
+            nation_id=other_id,
+            policy="farm",
+            diplomacy=[],
+            attacks=[],
+            edict="观望",
         ),
     }
 

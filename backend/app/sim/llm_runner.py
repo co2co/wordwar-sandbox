@@ -257,10 +257,45 @@ def _build_nation_brief(
     diplo = snap.diplomacy.get(nation_id, {})
 
     owned = [pid for pid, pd in snap.provinces.items() if pd.owner_id == nation_id]
+    if len(owned) <= 8:
+        focus_ids = owned
+        rear_ids: list[str] = []
+    else:
+        focus_ids = []
+        rear_ids = []
+        for pid in owned:
+            ps = sess.prov_static[pid]
+            pd = snap.provinces[pid]
+            is_front = any(
+                snap.provinces.get(nb) is not None and snap.provinces[nb].owner_id != nation_id
+                for nb in ps.neighbors
+            )
+            if pd.is_capital or is_front or pd.is_isolated or bool(ps.landmark) or bool(ps.resource) or pd.unrest >= 45:
+                focus_ids.append(pid)
+            else:
+                rear_ids.append(pid)
+
     prov_lines = [
-        f"{sess.prov_static[pid].name}({pid}, 地形:{sess.prov_static[pid].terrain}, 驻军:{snap.provinces[pid].garrison}, 控制:{snap.provinces[pid].control}%, 动荡:{snap.provinces[pid].unrest}%)"
-        for pid in owned
+        f"{sess.prov_static[pid].name}({pid}, 地形:{sess.prov_static[pid].terrain}"
+        f"{', 名关要冲' if sess.prov_static[pid].is_chokepoint else ''}"
+        f"{', 地标:' + sess.prov_static[pid].landmark_name if sess.prov_static[pid].landmark_name else ''}"
+        f"{', 物产:' + sess.prov_static[pid].resource_name if sess.prov_static[pid].resource_name else ''}"
+        f"{', [孤立断补!]' if snap.provinces[pid].is_isolated else ''}"
+        f", 驻军:{snap.provinces[pid].garrison}, 控制:{snap.provinces[pid].control}%, 动荡:{snap.provinces[pid].unrest}%)"
+        for pid in focus_ids
     ]
+    if rear_ids:
+        rear_garr = sum(snap.provinces[pid].garrison for pid in rear_ids)
+        rear_ctrl = int(round(sum(snap.provinces[pid].control for pid in rear_ids) / len(rear_ids)))
+        prov_lines.append(f"后方安全腹地共 {len(rear_ids)} 郡(总驻军:{rear_garr}, 均控制:{rear_ctrl}%)")
+
+    landmark_lines: list[str] = []
+    for p in sess.map.provinces:
+        if p.landmark and p.landmark_name:
+            o_id = snap.provinces[p.id].owner_id if p.id in snap.provinces else None
+            o_name = nation_by_id[o_id].name if (o_id and o_id in nation_by_id) else "无主"
+            landmark_lines.append(f"{p.landmark_name}({p.name}, 属{o_name})")
+    landmarks_block = f"天下战略地标：{'；'.join(landmark_lines)}\n" if landmark_lines else ""
     diplo_lines: list[str] = []
     for oid, rel in diplo.items():
         if oid not in nation_by_id or not nation_by_id[oid].is_alive:
@@ -361,6 +396,7 @@ def _build_nation_brief(
         f"{pacts_block}"
         f"{pending_block}"
         f"{outgoing_block}"
+        f"{landmarks_block}"
         f"本国郡县：{'；'.join(prov_lines)}\n"
         f"外交态势：{'；'.join(diplo_lines) or '暂无'}\n"
     )

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getSceneUrl, type SceneAssetKey } from './assets/artAssets';
+import { getAvatarUrl, getSceneUrl, type SceneAssetKey } from './assets/artAssets';
 import { RetroSanguoBgm } from './audio/retroBgm';
 import { GovernanceModal, type GovTab } from './components/GovernanceModal';
 import { MapCanvas } from './components/MapCanvas';
@@ -42,12 +42,23 @@ const SEASON_SCENE_KEY: Record<SeasonType, SceneAssetKey> = {
   winter: 'season_winter',
 };
 
+const EVENT_SCENE_META: Record<string, { scene: SceneAssetKey; seal: string; priority: number }> = {
+  schism: { scene: 'event_schism', seal: '藩镇割据', priority: 6 },
+  council: { scene: 'event_council', seal: '沧澜会盟', priority: 5 },
+  betrayal: { scene: 'event_betrayal', seal: '密约背刺', priority: 4 },
+  succession: { scene: 'event_succession', seal: '国丧易主', priority: 3 },
+  hero: { scene: 'event_hero', seal: '名将风云', priority: 2 },
+  narrative: { scene: 'event_narrative', seal: '天道大势', priority: 1 },
+};
+
 const TERRAIN_CN: Record<string, string> = {
   plains: '平原沃土',
   hills: '丘陵高地',
   mountain: '险峻山地',
   forest: '茂密林地',
   marsh: '水网泽国',
+  steppe: '万里草原',
+  desert: '大漠戈壁',
   island: '海岛要地',
   sea: '可航海域',
 };
@@ -171,6 +182,14 @@ export const App: React.FC = () => {
   const [saveList, setSaveList] = useState<SaveSlotItem[]>([]);
   const [sysMenuOpen, setSysMenuOpen] = useState(false);
   const [audioModalOpen, setAudioModalOpen] = useState(false);
+  const [eventBanner, setEventBanner] = useState<{
+    id: string;
+    scene: SceneAssetKey;
+    seal: string;
+    title: string;
+    text: string;
+  } | null>(null);
+  const eventTimerRef = useRef<number | null>(null);
   const sysMenuRef = useRef<HTMLDivElement | null>(null);
   const [voiceMasterEnabled, setVoiceMasterEnabled] = useState<boolean>(() => {
     try {
@@ -579,6 +598,30 @@ export const App: React.FC = () => {
     };
   }, [sysMenuOpen]);
 
+  const triggerEventScrollBanner = useCallback((summary: SimulationSummary) => {
+    const snap = summary.latest;
+    const majorCands = (snap.events || [])
+      .filter((e) => e.major && EVENT_SCENE_META[e.kind])
+      .sort((a, b) => (EVENT_SCENE_META[b.kind]?.priority ?? 0) - (EVENT_SCENE_META[a.kind]?.priority ?? 0));
+    if (majorCands.length === 0) return;
+    const top = majorCands[0];
+    const meta = EVENT_SCENE_META[top.kind];
+    if (eventTimerRef.current !== null) {
+      window.clearTimeout(eventTimerRef.current);
+    }
+    setEventBanner({
+      id: `${snap.turn}-${top.kind}-${Date.now()}`,
+      scene: meta.scene,
+      seal: meta.seal,
+      title: `第 ${snap.year} 年 · ${SEASON_CN[snap.season]}`,
+      text: top.text,
+    });
+    eventTimerRef.current = window.setTimeout(() => {
+      setEventBanner(null);
+      eventTimerRef.current = null;
+    }, 7500);
+  }, []);
+
   const checkHegemony = useCallback((summary: SimulationSummary): string | null => {
     const alive = summary.latest.nations.filter((n) => n.is_alive !== false && n.province_count > 0);
     if (alive.length === 1) {
@@ -780,6 +823,7 @@ export const App: React.FC = () => {
               setSim(ev.summary);
               setViewedSnap(ev.summary.latest);
               setLiveReports([]);
+              triggerEventScrollBanner(ev.summary);
             }
           } else if (ev.type === 'chronicler_start') {
             setThinkingActor({ label: '史官正在撰写本季编年史', profile: ev.profile, model: ev.model });
@@ -828,7 +872,7 @@ export const App: React.FC = () => {
       }
     }
     return finalSummary;
-  }, [stepping, checkHegemony, stopTts, speakChronicle, speakSecretNote]);
+  }, [stepping, checkHegemony, stopTts, speakChronicle, speakSecretNote, triggerEventScrollBanner]);
 
   // Continuous auto-simulation loop: waits for chronicle TTS narration to finish before advancing next quarter
   useEffect(() => {
@@ -931,6 +975,7 @@ export const App: React.FC = () => {
         control: dyn.control,
         unrest: dyn.unrest,
         garrison: dyn.garrison,
+        is_isolated: dyn.is_isolated,
       };
     });
     return {
@@ -997,6 +1042,36 @@ export const App: React.FC = () => {
       ) : (
         <div className="map-placeholder">
           {error ? `加载失败：${error}` : '正在推演沧澜域海陆地形...'}
+        </div>
+      )}
+
+      {/* ROTK-style Historical Major Event Scroll Banner */}
+      {eventBanner && (
+        <div className="event-scroll-toast" role="status">
+          <div className="event-scroll-art">
+            <img
+              src={getSceneUrl(eventBanner.scene)}
+              alt={eventBanner.seal}
+              onError={(e) => {
+                e.currentTarget.style.display = 'none';
+              }}
+            />
+            <span className="event-scroll-seal">{eventBanner.seal}</span>
+          </div>
+          <div className="event-scroll-body">
+            <div className="event-scroll-head">
+              <span className="event-scroll-time">{eventBanner.title}</span>
+              <button
+                type="button"
+                className="event-scroll-close"
+                onClick={() => setEventBanner(null)}
+                title="关闭事件卷轴"
+              >
+                ×
+              </button>
+            </div>
+            <div className="event-scroll-text">{eventBanner.text}</div>
+          </div>
         </div>
       )}
 
@@ -1400,7 +1475,10 @@ export const App: React.FC = () => {
                   <span>
                     {selectedProv.name}
                     {selectedProv.is_capital && <em className="tag-cap">都城</em>}
-                    {selectedProv.is_chokepoint && <em className="tag-choke">要冲</em>}
+                    {selectedProv.is_isolated && <em className="tag-cap">孤立断补</em>}
+                    {selectedProv.landmark_name && <em className="tag-choke">★{selectedProv.landmark_name}</em>}
+                    {selectedProv.resource_name && <em className="tag-port">{selectedProv.resource_name}</em>}
+                    {selectedProv.is_chokepoint && <em className="tag-choke">名关</em>}
                     {selectedProv.is_port && <em className="tag-port">良港</em>}
                   </span>
                   <button type="button" className="link-btn" onClick={() => setSelectedProvId(null)}>
@@ -1576,7 +1654,18 @@ export const App: React.FC = () => {
                                   className={`hero-chip ${h.role} ${h.loyalty <= 68 ? 'wavering' : ''}`}
                                   title={`${h.title} · ${h.role === 'general' ? `武略 ${h.valor}` : `谋略 ${h.wit}`} · 忠诚 ${h.loyalty}${h.wins > 0 ? ` · 胜绩 ${h.wins}` : ''}${h.loyalty <= 68 ? '（忠诚动摇，易被敌国策反）' : ''}`}
                                 >
-                                  {h.role === 'general' ? '将' : '谋'}·{h.name}({h.loyalty})
+                                  <img
+                                    src={getAvatarUrl(h.id)}
+                                    alt={h.name}
+                                    className="hero-mini-avatar"
+                                    loading="lazy"
+                                    onError={(e) => {
+                                      e.currentTarget.style.display = 'none';
+                                    }}
+                                  />
+                                  <span>
+                                    {h.role === 'general' ? '将' : '谋'}·{h.name}({h.loyalty})
+                                  </span>
                                 </span>
                               ))}
                               {prisoners.map((p) => (
@@ -1585,7 +1674,16 @@ export const App: React.FC = () => {
                                   className="hero-chip prisoner"
                                   title={`关押敌俘：${p.title}${p.name}（忠诚 ${p.loyalty}，可劝降/斩杀/索赎）`}
                                 >
-                                  俘·{p.name}
+                                  <img
+                                    src={getAvatarUrl(p.id)}
+                                    alt={p.name}
+                                    className="hero-mini-avatar"
+                                    loading="lazy"
+                                    onError={(e) => {
+                                      e.currentTarget.style.display = 'none';
+                                    }}
+                                  />
+                                  <span>俘·{p.name}</span>
                                 </span>
                               ))}
                             </div>

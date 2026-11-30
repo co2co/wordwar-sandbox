@@ -181,6 +181,7 @@ class ProvinceDynamic(BaseModel):
     control: int
     unrest: int
     garrison: int
+    is_isolated: bool = False
 
 
 class TurnSnapshot(BaseModel):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
+import heapq
 import math
 import time
 import numpy as np
@@ -9,15 +10,17 @@ from scipy.spatial import Voronoi
 from .noise import fbm_2d
 from .schemas import (
     ForestCluster,
+    LandmarkKind,
     MapEdge,
     MapGraph,
     MountainPeak,
     Nation,
     Province,
+    ResourceKind,
     TerrainType,
 )
 
-# Neutral classical naming pools (no real-world spoiler IDs; pure fictional regional flavor)
+# Neutral classical naming pools (pure fictional regional flavor over East-Asian grand geography)
 NATION_PRESETS = [
     {"short": "景", "name": "景朝", "archetype": "中原农商大国", "tier": "strong", "color": "#d8b468"},
     {"short": "渊", "name": "大渊", "archetype": "北境陆权强国", "tier": "strong", "color": "#9ca89e"},
@@ -29,22 +32,246 @@ NATION_PRESETS = [
     {"short": "朔", "name": "朔国", "archetype": "边陲游牧小邦", "tier": "weak", "color": "#bfa982"},
 ]
 
-SEA_NAMES = ["沧澜海", "珊瑚海", "碧溟海", "东渊海", "望涛海"]
+SEA_NAMES = ["沧澜海", "东渊海", "碧溟海", "望涛海", "珊瑚海"]
 
-PROVINCE_PREFIXES = [
-    "玄铁", "断龙", "天京", "洛津", "西岐", "铁门", "云梦", "南溟",
-    "沧海", "听涛", "蓬莱", "逐浪", "岚关", "望海", "青丘", "寒湖",
-    "松涛", "观澜", "丹松", "闻雪", "揽霞", "眠鹤", "凌星", "紫石",
-    "雁回", "霜原", "长风", "白沙", "赤壁", "碧湾", "飞羽", "霜林",
-    "玉门", "龙首", "鹤鸣", "秋水", "落霞", "风陵", "古渡", "青岩",
-    "苍梧", "临川", "明月", "清江", "北望", "东临", "云台", "星港",
+# Strictly geographically anchored East-Asian place names: (name, norm_x, norm_y)
+# Matched globally by nearest distance with a strict max_dist radius (never teleported across regions!)
+GEO_NAMED_ANCHORS: list[tuple[str, float, float]] = [
+    # Western Regions (Xinjiang / Hexi)
+    ("疏勒郡", 0.06, 0.36),
+    ("于阗郡", 0.09, 0.44),
+    ("伊犁郡", 0.09, 0.23),
+    ("龟兹郡", 0.13, 0.32),
+    ("高昌郡", 0.17, 0.26),
+    ("敦煌郡", 0.21, 0.35),
+    ("酒泉郡", 0.26, 0.34),
+    ("凉州郡", 0.31, 0.38),
+    # Northern Mongolia Steppe
+    ("瀚海原", 0.24, 0.16),
+    ("燕然原", 0.34, 0.13),
+    ("和林原", 0.42, 0.12),
+    ("阴山原", 0.44, 0.23),
+    ("狼居原", 0.53, 0.12),
+    ("云中郡", 0.49, 0.27),
+    ("朔方郡", 0.39, 0.29),
+    ("斡难原", 0.63, 0.11),
+    # Manchuria & Korean Peninsula
+    ("肃慎林", 0.75, 0.12),
+    ("扶余郡", 0.70, 0.18),
+    ("辽西郡", 0.64, 0.23),
+    ("辽东郡", 0.71, 0.25),
+    ("乐浪郡", 0.73, 0.31),
+    ("汉城郡", 0.75, 0.38),
+    ("釜津港", 0.75, 0.43),
+    # Tibetan Plateau (fictional/regional highland names, never Sichuan/Guangdong!)
+    ("昆仑郡", 0.11, 0.53),
+    ("雪域郡", 0.15, 0.61),
+    ("圣湖原", 0.21, 0.58),
+    ("青海原", 0.24, 0.47),
+    ("羌中郡", 0.28, 0.50),
+    # Guanzhong / Sichuan / Yunnan
+    ("关中郡", 0.40, 0.45),
+    ("汉中郡", 0.38, 0.52),
+    ("成都郡", 0.35, 0.60),
+    ("巴郡", 0.40, 0.60),
+    ("南中郡", 0.31, 0.70),
+    ("滇池郡", 0.36, 0.72),
+    # North China & Central Plains
+    ("并州郡", 0.48, 0.34),
+    ("幽州郡", 0.58, 0.26),
+    ("冀州郡", 0.56, 0.34),
+    ("邺城郡", 0.52, 0.39),
+    ("洛阳郡", 0.48, 0.45),
+    ("青州郡", 0.63, 0.39),
+    ("许昌郡", 0.52, 0.49),
+    ("宛城郡", 0.46, 0.52),
+    ("徐州郡", 0.59, 0.47),
+    ("淮南郡", 0.57, 0.53),
+    # Jiangnan / Lingnan / Pearl River Delta / Vietnam Peninsula
+    ("江陵郡", 0.48, 0.58),
+    ("建业郡", 0.62, 0.54),
+    ("吴郡", 0.64, 0.58),
+    ("会稽郡", 0.63, 0.62),
+    ("豫章郡", 0.55, 0.62),
+    ("长沙郡", 0.48, 0.64),
+    ("闽越郡", 0.60, 0.67),
+    ("桂林郡", 0.45, 0.71),
+    ("番禺郡", 0.54, 0.73),
+    ("交趾郡", 0.45, 0.79),
+    ("升龙郡", 0.46, 0.85),
+    ("日南郡", 0.44, 0.91),
+    # Four Island Groups (Taiwan, Ryukyu, Hainan, Japan)
+    ("夷洲岛", 0.68, 0.67),
+    ("东宁岛", 0.69, 0.73),
+    ("琉球屿", 0.78, 0.59),
+    ("琼崖岛", 0.53, 0.84),
+    ("筑紫岛", 0.84, 0.49),
+    ("难波岛", 0.87, 0.42),
+    ("骏河岛", 0.90, 0.36),
+    ("关东岛", 0.93, 0.30),
+    ("陆奥岛", 0.94, 0.23),
+]
+
+# Region-specific fictional fallback pools when no historical anchor lies within strict radius
+REGIONAL_FICTIONAL_POOLS: dict[str, list[str]] = {
+    "west": ["玉沙郡", "流沙郡", "星宿郡", "赤沙郡", "轮台郡", "白龙郡"],
+    "tibet": ["雪岭郡", "藏原郡", "霜峰郡", "云巅郡", "天池郡", "冰河郡"],
+    "steppe": ["苍狼原", "长风原", "白草原", "金帐原", "寒风原", "大漠原"],
+    "northeast": ["白山林", "黑水郡", "松花郡", "海东郡", "青丘郡", "东川郡"],
+    "central": ["清河郡", "临川郡", "云台郡", "风陵郡", "古渡郡", "丹阳郡"],
+    "south": ["苍梧郡", "云梦泽", "南溟郡", "星港郡", "碧湾郡", "听涛郡"],
+    "japan": ["蓬莱岛", "扶桑岛", "樱津岛", "鸣门岛", "霞浦岛", "苍海岛"],
+    "islet": ["碧波屿", "珊瑚屿", "望涛屿", "青螺屿", "逐浪屿"],
+}
+
+# Strictly 5 iconic strategic passes (稀缺而关键的天下五大名关)
+STRATEGIC_PASS_ANCHORS: list[tuple[str, float, float, LandmarkKind | None]] = [
+    ("嘉峪关", 0.23, 0.35, None),          # Hexi Corridor choke between Western Regions & Central China
+    ("剑门关", 0.35, 0.56, "fortress"),    # Sichuan mountain gateway (also serves as ★剑门天险)
+    ("函谷关", 0.43, 0.45, None),          # Guanzhong-Central Plains choke
+    ("居庸关", 0.55, 0.29, None),          # Northern Steppe to North China Plain choke
+    ("山海关", 0.66, 0.27, None),          # Liaoxi Corridor choke between Manchuria/Korea & North China
 ]
 
 SEA_ZONE_NAMES = [
-    "北渊海域", "沧澜海峡", "望海航道", "东岸浅海", "南溟外海",
-    "珊瑚海湾", "逐浪海峡", "外海深洋", "半岛近海", "南岸航道",
-    "岛链水道", "北湾近海", "东溟海域", "迷雾浅滩",
+    "渤海湾", "黄海航道", "东海深洋", "沧澜海峡", "朝鲜海峡",
+    "琉球水道", "东瀛外海", "南海航道", "琼州海峡", "交趾海湾",
+    "北渊海域", "逐浪海峡", "望海航道", "岛链水道", "碧溟外洋",
 ]
+
+LANDMARK_META: dict[LandmarkKind, tuple[str, str]] = {
+    "fortress": ("剑门天险", "天险雄关：守城战力+35%"),
+    "granary": ("天府粮仓", "天下粮仓：本郡粮产翻倍"),
+    "gold_port": ("万舶金港", "黄金商港：本郡钱产翻倍"),
+    "imperial_seat": ("九州王庭", "正统王庭：占领国每季信誉+2、全国控制+2"),
+}
+
+RESOURCE_META: dict[ResourceKind, tuple[str, str]] = {
+    "horses": ("战马牧场", "陆战进攻+10%"),
+    "iron": ("玄铁矿脉", "守城战力+8%"),
+    "salt": ("官盐重镇", "本郡钱产+60%"),
+    "timber": ("良木船材", "渡海进攻+12%"),
+}
+
+# East-Asian Grand Geography Polygons in normalized [0, 1] x [0, 1] coordinates:
+# West=Xinjiang/Western Regions, North=Mongolia/Manchuria, East=Korea/Japan/Ryukyu/Taiwan, South=Vietnam/Hainan
+_EAST_ASIA_MAINLAND_POLY: list[tuple[float, float]] = [
+    # Western Regions (Xinjiang / Tarim / Tianshan)
+    (0.03, 0.27),
+    (0.08, 0.16),
+    (0.18, 0.11),
+    # Northern Mongolia Steppe & Manchuria (Rooster's Back & Crest)
+    (0.32, 0.07),
+    (0.49, 0.06),
+    (0.64, 0.07),
+    (0.75, 0.06),
+    (0.80, 0.14),
+    (0.76, 0.24),
+    # Liaodong & Bohai Bay indentation
+    (0.70, 0.25),
+    (0.66, 0.30),
+    (0.61, 0.33),
+    # Shandong Peninsula jutting east
+    (0.66, 0.37),
+    (0.68, 0.41),
+    (0.63, 0.44),
+    # Yangtze Delta & Southeast Coast (Rooster's Belly)
+    (0.67, 0.51),
+    (0.66, 0.60),
+    (0.60, 0.69),
+    (0.51, 0.76),
+    # Gulf of Tonkin & Vietnam / Indochina Peninsula extending south
+    (0.48, 0.80),
+    (0.50, 0.90),
+    (0.45, 0.95),
+    (0.39, 0.92),
+    (0.37, 0.82),
+    # Southwest Yunnan-Guizhou & Tibetan Plateau rim
+    (0.32, 0.76),
+    (0.20, 0.71),
+    (0.09, 0.62),
+    (0.03, 0.48),
+]
+
+_KOREA_PENINSULA_POLY: list[tuple[float, float]] = [
+    (0.70, 0.23),
+    (0.76, 0.24),
+    (0.79, 0.35),
+    (0.77, 0.45),
+    (0.72, 0.44),
+    (0.70, 0.34),
+]
+
+_JAPAN_ARCHIPELAGO_POLY: list[tuple[float, float]] = [
+    (0.93, 0.18),
+    (0.97, 0.24),
+    (0.95, 0.37),
+    (0.90, 0.48),
+    (0.84, 0.53),
+    (0.81, 0.48),
+    (0.85, 0.39),
+    (0.89, 0.28),
+]
+
+_TAIWAN_ISLAND_POLY: list[tuple[float, float]] = [
+    (0.68, 0.62),
+    (0.72, 0.67),
+    (0.70, 0.76),
+    (0.65, 0.71),
+]
+
+_RYUKYU_ISLAND_POLY: list[tuple[float, float]] = [
+    (0.76, 0.54),
+    (0.82, 0.56),
+    (0.80, 0.63),
+    (0.74, 0.61),
+]
+
+_HAINAN_ISLAND_POLY: list[tuple[float, float]] = [
+    (0.51, 0.80),
+    (0.57, 0.81),
+    (0.56, 0.88),
+    (0.50, 0.87),
+]
+
+
+def _points_in_poly_mask(nx: np.ndarray, ny: np.ndarray, poly: list[tuple[float, float]]) -> np.ndarray:
+    """Vectorized ray-casting point-in-polygon check."""
+    inside = np.zeros(nx.shape, dtype=bool)
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        cond = (y1 > ny) != (y2 > ny)
+        x_intersect = (x2 - x1) * (ny - y1) / ((y2 - y1) + 1e-12) + x1
+        inside ^= cond & (nx < x_intersect)
+    return inside
+
+
+def _dist_to_poly_edges(nx: np.ndarray, ny: np.ndarray, poly: list[tuple[float, float]]) -> np.ndarray:
+    """Vectorized minimum Euclidean distance from each point to polygon boundary segments."""
+    min_d2 = np.full(nx.shape, 1e9, dtype=np.float64)
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        dx = x2 - x1
+        dy = y2 - y1
+        len2 = dx * dx + dy * dy + 1e-12
+        t = np.clip(((nx - x1) * dx + (ny - y1) * dy) / len2, 0.0, 1.0)
+        px = x1 + t * dx
+        py = y1 + t * dy
+        d2 = (nx - px) ** 2 + (ny - py) ** 2
+        min_d2 = np.minimum(min_d2, d2)
+    return np.sqrt(min_d2)
+
+
+def _signed_poly_field(nx: np.ndarray, ny: np.ndarray, poly: list[tuple[float, float]], scale: float = 5.5) -> np.ndarray:
+    """Positive inside polygon, negative outside, smooth near shoreline."""
+    inside = _points_in_poly_mask(nx, ny, poly)
+    dist = _dist_to_poly_edges(nx, ny, poly)
+    signed = np.where(inside, dist, -dist)
+    return np.clip(signed * scale, -0.85, 0.72)
 
 
 def _clip_polygon_bbox(poly: list[tuple[float, float]], w: float, h: float) -> list[tuple[float, float]]:
@@ -87,7 +314,6 @@ def _clip_polygon_bbox(poly: list[tuple[float, float]], w: float, h: float) -> l
 def _bounded_voronoi(points: np.ndarray, w: float, h: float) -> tuple[list[list[tuple[float, float]]], list[set[int]]]:
     """Compute bounded Voronoi polygons and cell adjacency using mirrored ghost points."""
     n = len(points)
-    # Mirror points across all 4 boundaries so every original point has a finite closed Voronoi cell
     left = np.column_stack([-points[:, 0], points[:, 1]])
     right = np.column_stack([2.0 * w - points[:, 0], points[:, 1]])
     top = np.column_stack([points[:, 0], -points[:, 1]])
@@ -101,7 +327,6 @@ def _bounded_voronoi(points: np.ndarray, w: float, h: float) -> tuple[list[list[
         verts = vor.regions[reg_idx]
         raw_poly = [(float(vor.vertices[v][0]), float(vor.vertices[v][1])) for v in verts if v >= 0]
         clipped = _clip_polygon_bbox(raw_poly, w, h)
-        # Ensure consistent counter-clockwise winding
         area2 = 0.0
         for j in range(len(clipped)):
             x1, y1 = clipped[j]
@@ -151,7 +376,6 @@ def _extract_merged_rings(cell_indices: list[int], polygons: list[list[tuple[flo
             else:
                 directed_counts[(a, b)] += 1
 
-    # Build adjacency of boundary edges
     out_edges: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
     for (a, b), cnt in directed_counts.items():
         for _ in range(cnt):
@@ -167,7 +391,7 @@ def _extract_merged_rings(cell_indices: list[int], polygons: list[list[tuple[flo
             ring_pts: list[tuple[int, int]] = [start_a]
             curr_a, curr_b = start_a, next_b
             guard = 0
-            while guard < 10000:
+            while guard < 15000:
                 guard += 1
                 visited_edges.add((curr_a, curr_b))
                 ring_pts.append(curr_b)
@@ -181,72 +405,73 @@ def _extract_merged_rings(cell_indices: list[int], polygons: list[list[tuple[flo
             if len(ring_pts) >= 4:
                 rings.append([[round(p[0] / 2.0, 1), round(p[1] / 2.0, 1)] for p in ring_pts[:-1]])
 
-    # Sort rings largest first
     rings.sort(key=len, reverse=True)
     return rings
 
 
-def _build_elevation_field(
+def _build_east_asia_fields(
     cx: np.ndarray,
     cy: np.ndarray,
     w: float,
     h: float,
     rng: np.random.Generator,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Guided 2D elevation & moisture fields guaranteeing mainland + sea + main island + stepping stones."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Build East-Asian grand geography elevation, moisture, and strict landmass mask:
+    China rooster mainland + Western Regions (Xinjiang) + Mongolia + Korea + Vietnam +
+    Japan archipelago + Taiwan + Ryukyu + Hainan, with subtle seed-based shoreline variation.
+    """
     nx = cx / w
     ny = cy / h
 
-    noise = fbm_2d(nx, ny, rng, octaves=4, base_freq=4, persistence=0.52)
-    detail = fbm_2d(nx, ny, rng, octaves=3, base_freq=9, persistence=0.45)
+    noise = fbm_2d(nx, ny, rng, octaves=4, base_freq=5, persistence=0.50)
+    detail = fbm_2d(nx, ny, rng, octaves=3, base_freq=10, persistence=0.44)
 
-    # 1. Mainland envelope on left ~60% with organic coastline
-    peninsula_y = float(rng.uniform(0.32, 0.56))
-    mainland = np.clip((0.58 - nx) * 2.1, -0.9, 0.68)
-    # Eastern peninsula jutting toward the strait
-    peninsula = 0.48 * np.exp(-(((nx - 0.56) / 0.12) ** 2 + ((ny - peninsula_y) / 0.14) ** 2))
-    # Southern cape
-    south_cape = 0.36 * np.exp(-(((nx - 0.50) / 0.16) ** 2 + ((ny - 0.78) / 0.14) ** 2))
-    # Carve southern sea margin
-    south_sea = -0.55 * np.clip((ny - 0.85) / 0.15, 0.0, 1.0) * np.clip((nx - 0.12) / 0.25, 0.0, 1.0)
-    # Carve northern sea bay on upper-middle coast
-    north_bay = -0.45 * np.exp(-(((nx - 0.58) / 0.12) ** 2 + ((ny - 0.16) / 0.14) ** 2))
+    # Organic shoreline fields for mainland & each island group
+    main_f = np.maximum(
+        _signed_poly_field(nx, ny, _EAST_ASIA_MAINLAND_POLY, scale=6.2),
+        _signed_poly_field(nx, ny, _KOREA_PENINSULA_POLY, scale=7.5),
+    )
+    japan_f = _signed_poly_field(nx, ny, _JAPAN_ARCHIPELAGO_POLY, scale=8.5)
+    taiwan_f = _signed_poly_field(nx, ny, _TAIWAN_ISLAND_POLY, scale=11.0)
+    ryukyu_f = _signed_poly_field(nx, ny, _RYUKYU_ISLAND_POLY, scale=12.0)
+    hainan_f = _signed_poly_field(nx, ny, _HAINAN_ISLAND_POLY, scale=11.5)
 
-    # 2. Marginal sea strait channel around x ~ 0.68
-    strait_carve = -0.72 * np.exp(-(((nx - 0.70) / 0.095) ** 2))
+    # Keep clear navigable straits between mainland, Korea, Japan, Taiwan, Ryukyu, Hainan
+    korea_strait = -0.35 * np.exp(-(((nx - 0.815) / 0.025) ** 2 + ((ny - 0.42) / 0.14) ** 2))
+    taiwan_strait = -0.32 * np.exp(-(((nx - 0.635) / 0.022) ** 2 + ((ny - 0.68) / 0.08) ** 2))
 
-    # 3. Stepping-stone strategic islands in the strait (guaranteed above sea_level)
-    step_y = float(rng.uniform(0.42, 0.68))
-    step_x = float(rng.uniform(0.65, 0.72))
-    stepping_island = 1.06 * np.exp(-(((nx - step_x) / 0.046) ** 2 + ((ny - step_y) / 0.068) ** 2))
-
-    # 4. Eastern Main Island (maritime power) + satellite island
-    island_y = float(rng.uniform(0.38, 0.58))
-    island_x = float(rng.uniform(0.84, 0.88))
-    main_island = 1.05 * np.exp(-(((nx - island_x) / 0.092) ** 2 + ((ny - island_y) / 0.22) ** 2))
-    sat_y = island_y + (0.26 if island_y < 0.5 else -0.26)
-    sat_island = 0.78 * np.exp(-(((nx - (island_x + 0.03)) / 0.042) ** 2 + ((ny - sat_y) / 0.065) ** 2))
-
-    # 5. Strategic mountain ridges (northwest highland & southwest mountain ring)
-    nw_ridge = 0.42 * np.exp(-(((nx - 0.20) / 0.16) ** 2 + ((ny - 0.18) / 0.12) ** 2))
-    sw_ridge = 0.46 * np.exp(-(((nx - 0.16) / 0.14) ** 2 + ((ny - 0.66) / 0.13) ** 2))
-    island_ridge = 0.26 * np.exp(-(((nx - island_x) / 0.04) ** 2 + ((ny - island_y) / 0.08) ** 2))
-
-    # Edge ocean fade on far right & bottom
-    far_right_ocean = -0.65 * np.clip((nx - 0.93) / 0.07, 0.0, 1.0)
-
+    # Subtle shoreline wobble so every seed feels fresh while preserving recognizable silhouette
+    wobble = 0.085 * noise + 0.03 * detail
     land_base = np.maximum.reduce([
-        mainland + peninsula + south_cape + south_sea + north_bay + strait_carve,
-        stepping_island - 0.36,
-        main_island - 0.42,
-        sat_island - 0.40,
-    ])
-    elevation = land_base + 0.34 * noise + 0.10 * detail + nw_ridge + sw_ridge + island_ridge + far_right_ocean
+        main_f + wobble,
+        japan_f + 0.055 * noise,
+        taiwan_f + 0.03 * noise,
+        ryukyu_f + 0.03 * noise,
+        hainan_f + 0.03 * noise,
+    ]) + korea_strait + taiwan_strait
 
-    moisture = 0.5 + 0.42 * fbm_2d(nx, ny, rng, octaves=3, base_freq=3, persistence=0.55)
-    # South is generally lusher/wetter
-    moisture = np.clip(moisture + 0.18 * (ny - 0.4), 0.0, 1.0)
-    return elevation, moisture
+    is_land = land_base >= 0.0
+
+    # Realistic topographic relief:
+    # Tibetan/Southwest plateau & Tianshan/Qinling/Changbai ridges vs fertile Central Plains
+    tibet_sw = 0.56 * np.exp(-(((nx - 0.16) / 0.15) ** 2 + ((ny - 0.58) / 0.16) ** 2))
+    tianshan = 0.34 * np.exp(-(((nx - 0.12) / 0.11) ** 2 + ((ny - 0.24) / 0.07) ** 2))
+    qinling = 0.24 * np.exp(-(((nx - 0.38) / 0.10) ** 2 + ((ny - 0.50) / 0.045) ** 2))
+    changbai = 0.28 * np.exp(-(((nx - 0.74) / 0.06) ** 2 + ((ny - 0.22) / 0.08) ** 2))
+    japan_spine = 0.24 * np.exp(-(((nx - 0.90) / 0.04) ** 2 + ((ny - 0.36) / 0.12) ** 2))
+    central_plain_dip = -0.18 * np.exp(-(((nx - 0.54) / 0.13) ** 2 + ((ny - 0.44) / 0.13) ** 2))
+
+    elevation = np.where(
+        is_land,
+        np.clip(0.24 + 0.16 * noise + 0.06 * detail + tibet_sw + tianshan + qinling + changbai + japan_spine + central_plain_dip, 0.06, 0.95),
+        -0.30 + 0.08 * noise,
+    )
+
+    # Moisture gradient: dry Northwest (Xinjiang/Mongolia), lush Southeast & South (Jiangnan/Vietnam)
+    moisture = 0.36 + 0.42 * ny + 0.22 * np.clip((nx - 0.28) / 0.5, 0.0, 1.0) + 0.22 * fbm_2d(nx, ny, rng, octaves=3, base_freq=3, persistence=0.52)
+    moisture = np.clip(moisture, 0.05, 0.98)
+    return elevation, moisture, is_land
 
 
 def _cluster_cells(
@@ -263,7 +488,6 @@ def _cluster_cells(
     num_clusters = max(1, min(num_clusters, len(target_cells)))
     target_set = set(target_cells)
 
-    # Farthest-point sampling for even spacing
     seeds = [int(rng.choice(target_cells))]
     seed_coords = [coords[seeds[0]]]
     for _ in range(1, num_clusters):
@@ -283,8 +507,6 @@ def _cluster_cells(
         seed_coords.append(coords[best_c])
 
     owner: dict[int, int] = {}
-    # Multi-source priority queue (simple sorted bucket via heapq)
-    import heapq
     pq: list[tuple[float, int, int]] = []
     for idx, s in enumerate(seeds):
         owner[s] = idx
@@ -296,12 +518,10 @@ def _cluster_cells(
             if nb not in target_set or nb in owner:
                 continue
             step = float(math.hypot(coords[nb][0] - coords[curr][0], coords[nb][1] - coords[curr][1]))
-            # Discourage crossing sharp elevation jumps so borders follow ridges
-            elev_pen = abs(float(elevations[nb] - elevations[curr])) * 45.0
+            elev_pen = abs(float(elevations[nb] - elevations[curr])) * 40.0
             owner[nb] = cluster_id
             heapq.heappush(pq, (dist + step + elev_pen, cluster_id, nb))
 
-    # Catch any disconnected islands inside target_cells
     for cid in target_cells:
         if cid not in owner:
             p = coords[cid]
@@ -314,34 +534,34 @@ def _cluster_cells(
     return dict(clusters)
 
 
-def _trace_rivers(
+def _trace_east_asia_rivers(
     land_cells: list[int],
     is_land: np.ndarray,
     elevations: np.ndarray,
     coords: np.ndarray,
     adj: list[set[int]],
     w: float,
-    rng: np.random.Generator,
-    count: int = 4,
+    h: float,
 ) -> tuple[list[list[list[float]]], set[int]]:
-    """Trace realistic downhill rivers from high inland cells to the sea."""
-    high_candidates = [c for c in land_cells if elevations[c] > 0.42 and coords[c][0] < w * 0.52]
-    high_candidates.sort(key=lambda c: float(elevations[c]), reverse=True)
-
+    """Trace major eastward rivers inspired by Yellow River, Yangtze River, Pearl River, and Amur."""
+    # Ideal highland sources (nx, ny) flowing generally eastward to the coast
+    source_targets = [
+        (0.24, 0.44),  # Yellow River (north-central)
+        (0.22, 0.56),  # Yangtze River (central-south)
+        (0.35, 0.70),  # Pearl / West River (south)
+        (0.56, 0.14),  # Northern Amur / Songhua river
+    ]
     rivers: list[list[list[float]]] = []
     river_cells: set[int] = set()
-    chosen_starts: list[int] = []
 
-    for cand in high_candidates:
-        if len(rivers) >= count:
-            break
-        if any(math.hypot(coords[cand][0] - coords[s][0], coords[cand][1] - coords[s][1]) < 190.0 for s in chosen_starts):
-            continue
-        path = [cand]
-        visited = {cand}
-        curr = cand
+    for sx, sy in source_targets:
+        tx, ty = sx * w, sy * h
+        start = min(land_cells, key=lambda c: (coords[c][0] - tx) ** 2 + (coords[c][1] - ty) ** 2)
+        path = [start]
+        visited = {start}
+        curr = start
         reached_water = False
-        for _ in range(40):
+        for _ in range(55):
             nbs = [nb for nb in adj[curr] if nb not in visited]
             if not nbs:
                 break
@@ -350,16 +570,16 @@ def _trace_rivers(
                 path.append(water_nbs[0])
                 reached_water = True
                 break
-            # Prefer lower elevation and slight eastward flow toward the sea
-            next_c = min(nbs, key=lambda nb: float(elevations[nb]) - 0.04 * (coords[nb][0] - coords[curr][0]) / 100.0)
-            if elevations[next_c] > elevations[curr] + 0.08:
-                break
+            # Guide smoothly eastward + gently downhill
+            next_c = min(
+                nbs,
+                key=lambda nb: float(elevations[nb]) * 0.65 - (coords[nb][0] - coords[curr][0]) / 75.0,
+            )
             path.append(next_c)
             visited.add(next_c)
             curr = next_c
 
-        if reached_water and len(path) >= 5:
-            chosen_starts.append(cand)
+        if reached_water and len(path) >= 6:
             rivers.append([[round(float(coords[c][0]), 1), round(float(coords[c][1]), 1)] for c in path])
             for c in path:
                 if is_land[c]:
@@ -367,8 +587,8 @@ def _trace_rivers(
     return rivers, river_cells
 
 
-def generate_map(seed: int | None = None, nation_count: int = 7, width: int = 1600, height: int = 960) -> MapGraph:
-    """Generate a guided procedural 2D regional strategy map (continent + sea + islands) with connectivity check."""
+def generate_map(seed: int | None = None, nation_count: int = 7, width: int = 2200, height: int = 1320) -> MapGraph:
+    """Generate an East-Asian grand strategy map (rooster mainland + surrounding peninsulas & islands)."""
     t0 = time.perf_counter()
     base_seed = int(seed) if seed is not None else int(np.random.default_rng().integers(10000, 999999))
 
@@ -379,7 +599,6 @@ def generate_map(seed: int | None = None, nation_count: int = 7, width: int = 16
             result.generation_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             return result
 
-    # Fallback (should virtually never hit)
     result = _generate_single_attempt(base_seed, nation_count, width, height, strict=False)
     assert result is not None
     result.generation_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -395,14 +614,14 @@ def _generate_single_attempt(
 ) -> MapGraph | None:
     rng = np.random.default_rng(seed)
 
-    # 1. Stratified jittered grid (~780 cells) + 2 Lloyd relaxations for organic Voronoi mesh
-    cols, rows = 32, 20
+    # 1. Stratified jittered grid (44 x 28 = 1232 cells) + 2 Lloyd relaxations for rich organic coastlines
+    cols, rows = 44, 28
     xs = (np.arange(cols) + 0.5) * (width / cols)
     ys = (np.arange(rows) + 0.5) * (height / rows)
     gx, gy = np.meshgrid(xs, ys)
     pts = np.column_stack([gx.ravel(), gy.ravel()])
-    pts[:, 0] += rng.uniform(-width / cols * 0.38, width / cols * 0.38, size=len(pts))
-    pts[:, 1] += rng.uniform(-height / rows * 0.38, height / rows * 0.38, size=len(pts))
+    pts[:, 0] += rng.uniform(-width / cols * 0.36, width / cols * 0.36, size=len(pts))
+    pts[:, 1] += rng.uniform(-height / rows * 0.36, height / rows * 0.36, size=len(pts))
     pts[:, 0] = np.clip(pts[:, 0], 10.0, width - 10.0)
     pts[:, 1] = np.clip(pts[:, 1], 10.0, height - 10.0)
 
@@ -414,12 +633,10 @@ def _generate_single_attempt(
         polygons, adj = _bounded_voronoi(new_pts, float(width), float(height))
         pts = new_pts
 
-    # 2. Guided elevation & moisture fields
-    elevations, moistures = _build_elevation_field(pts[:, 0], pts[:, 1], float(width), float(height), rng)
-    sea_level = 0.04
-    is_land = elevations >= sea_level
+    # 2. East-Asian guided elevation, moisture, and landmass mask
+    elevations, moistures, is_land = _build_east_asia_fields(pts[:, 0], pts[:, 1], float(width), float(height), rng)
 
-    # 3. Connected land components (Mainland, Main Island, Stepping-stone Islands)
+    # 3. Connected land components (Mainland + Japan + Taiwan + Ryukyu + Hainan)
     land_components: list[list[int]] = []
     seen: set[int] = set()
     for cid in range(len(pts)):
@@ -437,7 +654,6 @@ def _generate_single_attempt(
                     q.append(nb)
         land_components.append(comp)
 
-    # Remove 1-2 cell noise islets
     filtered_comps: list[list[int]] = []
     for comp in land_components:
         if len(comp) < 3:
@@ -447,58 +663,58 @@ def _generate_single_attempt(
             filtered_comps.append(comp)
 
     filtered_comps.sort(key=len, reverse=True)
-    if strict and len(filtered_comps) < 3:
-        return None  # Must have Mainland + Main Island + at least 1 Stepping-stone Island
+    if strict and len(filtered_comps) < 4:
+        return None
 
     mainland_comp = filtered_comps[0]
     island_comps = filtered_comps[1:]
-    # Identify main eastern island (largest non-mainland component)
     main_island_comp = island_comps[0] if island_comps else []
     minor_island_comps = island_comps[1:]
 
-    if strict and (len(mainland_comp) < 120 or len(main_island_comp) < 12):
+    if strict and (len(mainland_comp) < 350 or len(main_island_comp) < 15):
         return None
 
-    # 4. Trace rivers on mainland
+    # 4. Trace East-Asian major rivers
     all_land_cells = [i for i in range(len(pts)) if is_land[i]]
     all_water_cells = [i for i in range(len(pts)) if not is_land[i]]
-    rivers, river_cells = _trace_rivers(all_land_cells, is_land, elevations, pts, adj, float(width), rng, count=4)
+    rivers, river_cells = _trace_east_asia_rivers(all_land_cells, is_land, elevations, pts, adj, float(width), float(height))
 
-    # 5. Extract global coastline loops for ink border & water ripple rendering
+    # 5. Global coastline loops
     coastline_loops = _extract_merged_rings(all_land_cells, polygons)
 
-    # 6. Cluster land & sea into playable Provinces and Sea Zones
+    # 6. Cluster land & sea into ~62-66 playable Provinces and 14 Sea Zones
     raw_land_clusters: list[tuple[list[int], str]] = []
-    # Mainland -> ~29 provinces
-    ml_clusters = _cluster_cells(mainland_comp, 29, pts, adj, elevations, rng)
+    # Mainland (China + Western Regions + Mongolia + Korea + Vietnam) -> 52 provinces
+    ml_clusters = _cluster_cells(mainland_comp, 52, pts, adj, elevations, rng)
     for cl_cells in ml_clusters.values():
         raw_land_clusters.append((cl_cells, "mainland"))
 
-    # Main Island -> 4 to 5 provinces
-    mi_count = max(3, min(5, len(main_island_comp) // 6))
+    # Japan main archipelago -> 5 provinces
+    mi_count = max(4, min(6, len(main_island_comp) // 8))
     mi_clusters = _cluster_cells(main_island_comp, mi_count, pts, adj, elevations, rng)
     for cl_cells in mi_clusters.values():
         raw_land_clusters.append((cl_cells, "main_island"))
 
-    # Minor / stepping-stone islands -> 1 province each
+    # Taiwan / Ryukyu / Hainan -> 1-2 provinces each depending on size
     for comp in minor_island_comps:
-        raw_land_clusters.append((comp, "minor_island"))
+        if len(comp) >= 12:
+            sub_cl = _cluster_cells(comp, 2, pts, adj, elevations, rng)
+            for cl_cells in sub_cl.values():
+                raw_land_clusters.append((cl_cells, "minor_island"))
+        else:
+            raw_land_clusters.append((comp, "minor_island"))
 
-    # Sea -> 10 navigable sea zones
-    sea_clusters = _cluster_cells(all_water_cells, 10, pts, adj, elevations, rng)
+    # Sea -> 14 navigable sea zones
+    sea_clusters = _cluster_cells(all_water_cells, 14, pts, adj, elevations, rng)
 
-    # Build cell -> province_id lookup
     cell_to_prov: dict[int, str] = {}
     provinces: list[Province] = []
     prov_meta_region: dict[str, str] = {}
-
-    name_pool = list(PROVINCE_PREFIXES)
-    rng.shuffle(name_pool)
+    prov_has_river: dict[str, bool] = {}
 
     mountain_peaks: list[MountainPeak] = []
     forest_clusters: list[ForestCluster] = []
 
-    # Create Land Provinces
     for idx, (cl_cells, region_tag) in enumerate(raw_land_clusters):
         pid = f"prov_{idx + 1}"
         for c in cl_cells:
@@ -507,19 +723,27 @@ def _generate_single_attempt(
 
         cx = float(np.mean([pts[c][0] for c in cl_cells]))
         cy = float(np.mean([pts[c][1] for c in cl_cells]))
+        nx_c = cx / width
+        ny_c = cy / height
         avg_elev = float(np.mean([elevations[c] for c in cl_cells]))
         avg_moist = float(np.mean([moistures[c] for c in cl_cells]))
         has_river = any(c in river_cells for c in cl_cells)
+        prov_has_river[pid] = has_river
 
-        if region_tag in ("main_island", "minor_island") and avg_elev < 0.44:
+        # East-Asian biome classification (8 distinct land terrains!)
+        if region_tag in ("main_island", "minor_island") and avg_elev < 0.48:
             terrain: TerrainType = "island"
-        elif avg_elev >= 0.46:
+        elif avg_elev >= 0.49:
             terrain = "mountain"
-        elif avg_elev >= 0.34:
+        elif nx_c < 0.25 and ny_c < 0.48 and avg_moist < 0.48:
+            terrain = "desert"
+        elif 0.22 <= nx_c < 0.66 and ny_c < 0.25 and avg_elev < 0.42:
+            terrain = "steppe"
+        elif avg_elev >= 0.37:
             terrain = "hills"
-        elif avg_moist >= 0.63 and cy > height * 0.52:
+        elif ny_c >= 0.62 and avg_moist >= 0.66:
             terrain = "marsh" if has_river else "forest"
-        elif avg_moist >= 0.56:
+        elif (nx_c >= 0.66 and ny_c < 0.36) or avg_moist >= 0.64:
             terrain = "forest"
         else:
             terrain = "plains"
@@ -544,18 +768,17 @@ def _generate_single_attempt(
                     radius=round(float(rng.uniform(10.0, 17.0)), 1),
                 ))
 
-        base_name = name_pool[idx % len(name_pool)]
-        suffix = "屿" if region_tag == "minor_island" else ("关" if terrain == "mountain" else ("泽" if terrain == "marsh" else "郡"))
-        prov_name = base_name if len(base_name) >= 3 else f"{base_name}{suffix}"
+        prov_name = f"待定{idx + 1}郡"
 
-        # Economic yields by terrain
         yield_table = {
-            "plains": (14, 12, 62),
+            "plains": (15, 13, 64),
             "hills": (10, 11, 52),
             "mountain": (7, 9, 44),
             "forest": (11, 10, 50),
-            "marsh": (13, 9, 48),
-            "island": (10, 14, 56),
+            "marsh": (13, 10, 49),
+            "steppe": (10, 10, 48),
+            "desert": (6, 12, 42),
+            "island": (11, 14, 56),
         }
         food_y, gold_y, dev = yield_table[terrain]
         if has_river:
@@ -572,12 +795,74 @@ def _generate_single_attempt(
             rings=rings,
             elevation=round(avg_elev, 3),
             development=int(np.clip(dev + int(rng.integers(-8, 10)), 25, 95)),
-            control=int(rng.integers(55, 88)),
-            unrest=int(rng.integers(6, 26)),
-            garrison=int(rng.integers(800, 1800)),
+            control=int(rng.integers(58, 88)),
+            unrest=int(rng.integers(6, 24)),
+            garrison=int(rng.integers(850, 1850)),
             food_yield=food_y,
             gold_yield=gold_y,
         ))
+
+    # 6.5 Global Optimal Geo-Anchored Naming (strict max_dist=0.075, never teleports names across regions!)
+    land_only = [p for p in provinces if p.kind == "land"]
+    pair_candidates: list[tuple[float, Province, str]] = []
+    max_geo_dist = 0.075
+    for p in land_only:
+        pnx = p.center[0] / width
+        pny = p.center[1] / height
+        for a_name, ax, ay in GEO_NAMED_ANCHORS:
+            d = math.hypot(pnx - ax, pny - ay)
+            if d <= max_geo_dist:
+                pair_candidates.append((d, p, a_name))
+    pair_candidates.sort(key=lambda item: item[0])
+
+    named_provs: set[str] = set()
+    used_names: set[str] = set()
+    for _, p, a_name in pair_candidates:
+        if p.id in named_provs or a_name in used_names:
+            continue
+        p.name = a_name
+        named_provs.add(p.id)
+        used_names.add(a_name)
+
+    # Assign region-appropriate fictional names for any province without a close historical anchor
+    regional_queues: dict[str, list[str]] = {k: list(v) for k, v in REGIONAL_FICTIONAL_POOLS.items()}
+    for q_list in regional_queues.values():
+        rng.shuffle(q_list)
+
+    for p in land_only:
+        if p.id in named_provs:
+            continue
+        pnx = p.center[0] / width
+        pny = p.center[1] / height
+        rtag = prov_meta_region.get(p.id, "mainland")
+        if rtag == "main_island":
+            bucket = "japan"
+        elif rtag == "minor_island":
+            bucket = "islet"
+        elif pnx < 0.25 and pny < 0.48:
+            bucket = "west"
+        elif pnx < 0.31 and pny >= 0.48:
+            bucket = "tibet"
+        elif pny < 0.26 and pnx < 0.65:
+            bucket = "steppe"
+        elif pnx >= 0.65 and pny < 0.46:
+            bucket = "northeast"
+        elif pny >= 0.56:
+            bucket = "south"
+        else:
+            bucket = "central"
+
+        picked_name: str | None = None
+        for cand_name in regional_queues[bucket]:
+            if cand_name not in used_names:
+                picked_name = cand_name
+                break
+        if picked_name is None:
+            idx_num = len(used_names) + 1
+            picked_name = f"{'东' if pnx > 0.5 else '西'}境{idx_num}郡"
+        p.name = picked_name
+        named_provs.add(p.id)
+        used_names.add(picked_name)
 
     # Create Sea Zones
     for idx, cl_cells in enumerate(sea_clusters.values()):
@@ -599,7 +884,7 @@ def _generate_single_attempt(
 
     prov_by_id = {p.id: p for p in provinces}
 
-    # 7. Extract province adjacency & strategic edges
+    # 7. Extract province adjacency & strategic edges (including river crossings!)
     edge_set: set[tuple[str, str]] = set()
     edges: list[MapEdge] = []
 
@@ -622,8 +907,8 @@ def _generate_single_attempt(
                 pb.neighbors.append(pa.id)
                 if pa.terrain == "mountain" or pb.terrain == "mountain":
                     kind = "mountain_pass"
-                    pa.is_chokepoint = pa.is_chokepoint or (pa.terrain == "mountain")
-                    pb.is_chokepoint = pb.is_chokepoint or (pb.terrain == "mountain")
+                elif prov_has_river.get(pa.id) and prov_has_river.get(pb.id):
+                    kind = "river"
                 else:
                     kind = "land"
                 edges.append(MapEdge(source=pa.id, target=pb.id, kind=kind))
@@ -657,20 +942,118 @@ def _generate_single_attempt(
     if strict and any(p.id not in visited_p for p in land_provs):
         return None
 
-    # 9. Asymmetric Nation Placement (7-nation geopolitical blueprint)
+    # 8.4 Place strictly 5 iconic strategic passes (嘉峪关/剑门关/函谷关/居庸关/山海关)
+    # and prune bypass edges around them so enemies must storm the pass or take a long detour!
+    used_landmarks: set[str] = set()
     mainland_provs = [p for p in land_provs if prov_meta_region[p.id] == "mainland"]
     main_island_provs = [p for p in land_provs if prov_meta_region[p.id] == "main_island"]
+    pass_ids: set[str] = set()
 
-    # Ideal normalized anchor positions for each geopolitical role
+    def _is_fully_connected() -> bool:
+        vis: set[str] = {land_provs[0].id}
+        q_c = deque([land_provs[0].id])
+        while q_c:
+            u = q_c.popleft()
+            pu = prov_by_id[u]
+            for nb in pu.neighbors + pu.sea_neighbors:
+                if nb not in vis:
+                    vis.add(nb)
+                    q_c.append(nb)
+        return all(p.id in vis for p in land_provs)
+
+    for pass_name, px, py, lm_kind in STRATEGIC_PASS_ANCHORS:
+        avail_p = [p for p in mainland_provs if p.id not in pass_ids]
+        if not avail_p:
+            continue
+        chosen_p = min(avail_p, key=lambda p: (p.center[0] / width - px) ** 2 + (p.center[1] / height - py) ** 2)
+        chosen_p.name = pass_name
+        chosen_p.is_chokepoint = True
+        pass_ids.add(chosen_p.id)
+        if lm_kind is not None:
+            chosen_p.landmark = lm_kind
+            chosen_p.landmark_name = LANDMARK_META[lm_kind][0]
+            used_landmarks.add(chosen_p.id)
+
+        # Prune direct bypass edges between pairs of chosen_p's neighbors (turning chosen_p into a true bottleneck!)
+        nbs = list(chosen_p.neighbors)
+        for i in range(len(nbs)):
+            for j in range(i + 1, len(nbs)):
+                a_id, b_id = nbs[i], nbs[j]
+                pa, pb = prov_by_id[a_id], prov_by_id[b_id]
+                if b_id not in pa.neighbors or a_id in pass_ids or b_id in pass_ids:
+                    continue
+                # Temporarily remove bypass edge; keep removal only if full connectivity still holds
+                pa.neighbors.remove(b_id)
+                pb.neighbors.remove(a_id)
+                if _is_fully_connected():
+                    edges = [
+                        e for e in edges
+                        if not ((e.source == a_id and e.target == b_id) or (e.source == b_id and e.target == a_id))
+                    ]
+                else:
+                    pa.neighbors.append(b_id)
+                    pb.neighbors.append(a_id)
+
+    # 8.5 Place remaining Iconic Strategic Landmarks (天下兵家必争之地)
+    def assign_landmark(kind: LandmarkKind, pool: list[Province], anchor_xy: tuple[float, float]):
+        if any(p.landmark == kind for p in land_provs):
+            return
+        avail = [p for p in pool if p.id not in used_landmarks]
+        if not avail:
+            avail = [p for p in land_provs if p.id not in used_landmarks]
+        if not avail:
+            return
+        ax, ay = anchor_xy
+        chosen = min(avail, key=lambda p: (p.center[0] / width - ax) ** 2 + (p.center[1] / height - ay) ** 2)
+        chosen.landmark = kind
+        chosen.landmark_name = LANDMARK_META[kind][0]
+        if kind == "fortress":
+            chosen.is_chokepoint = True
+        elif kind == "granary":
+            chosen.food_yield *= 2
+        elif kind == "gold_port":
+            chosen.gold_yield *= 2
+        used_landmarks.add(chosen.id)
+
+    assign_landmark("imperial_seat", [p for p in mainland_provs if p.terrain == "plains"] or mainland_provs, (0.48, 0.45))
+    assign_landmark("granary", [p for p in mainland_provs if p.terrain in ("plains", "marsh")] or mainland_provs, (0.54, 0.56))
+    assign_landmark("fortress", [p for p in mainland_provs if p.terrain in ("mountain", "hills")] or mainland_provs, (0.34, 0.56))
+    assign_landmark("gold_port", [p for p in land_provs if p.is_port] or land_provs, (0.64, 0.58))
+
+    # 8.6 Place 8 Scarce Strategic Resources (2 of each: horses, iron, salt, timber)
+    used_resources: set[str] = set(used_landmarks)
+
+    def assign_resources(kind: ResourceKind, pool: list[Province], count: int = 2):
+        avail = [p for p in pool if p.id not in used_resources]
+        if len(avail) < count:
+            avail = [p for p in land_provs if p.id not in used_resources]
+        if not avail:
+            return
+        pick_n = min(count, len(avail))
+        idxs = rng.choice(len(avail), size=pick_n, replace=False)
+        for i in idxs:
+            p = avail[int(i)]
+            p.resource = kind
+            p.resource_name = RESOURCE_META[kind][0]
+            if kind == "salt":
+                p.gold_yield = int(round(p.gold_yield * 1.6))
+            used_resources.add(p.id)
+
+    assign_resources("horses", [p for p in mainland_provs if p.terrain in ("steppe", "desert")], 2)
+    assign_resources("iron", [p for p in mainland_provs if p.terrain in ("mountain", "hills")], 2)
+    assign_resources("salt", [p for p in land_provs if p.is_port], 2)
+    assign_resources("timber", [p for p in land_provs if p.terrain in ("forest", "island")], 2)
+
+    # 9. Asymmetric Nation Placement across East-Asian grand regions
     role_anchors = [
-        (0.36, 0.50, "mainland", 5),    # 景: Central fertile river basin (Strong)
-        (0.18, 0.24, "mainland", 5),    # 渊: Northwest highland (Strong)
-        (0.17, 0.68, "mainland", 4),    # 岐: Southwest mountains (Medium)
-        (0.38, 0.78, "mainland", 4),    # 泽: Southern river delta/coast (Medium)
-        (0.55, 0.44, "mainland", 3),    # 澜: Eastern trade peninsula (Medium)
-        (0.85, 0.50, "main_island", 4), # 蓬: Eastern maritime island (Medium)
-        (0.36, 0.22, "mainland", 2),    # 岚: Northern squeezed buffer state (Weak)
-        (0.12, 0.46, "mainland", 2),    # 朔: Western fringe buffer (Weak)
+        (0.50, 0.45, "mainland", 6),    # 景: Central Plains (中原强国)
+        (0.45, 0.16, "mainland", 6),    # 渊: Northern Mongolia Steppe (漠北铁骑强国)
+        (0.28, 0.56, "mainland", 5),    # 岐: Southwest Sichuan/Qinling Mountains (巴蜀山地军国)
+        (0.48, 0.72, "mainland", 5),    # 泽: Jiangnan / Lingnan / Vietnam South (江南岭南水泽)
+        (0.73, 0.34, "mainland", 5),    # 澜: Liaodong & Korean Peninsula East Trade (半岛商贸强国)
+        (0.89, 0.36, "main_island", 5), # 蓬: Japanese Archipelago (东海海权岛国)
+        (0.60, 0.28, "mainland", 3),    # 岚: North China / Bohai buffer (燕云缓冲小国)
+        (0.14, 0.32, "mainland", 3),    # 朔: Western Regions / Xinjiang Desert (西域边陲小邦)
     ]
 
     selected_presets = NATION_PRESETS[:nation_count]
@@ -686,11 +1069,9 @@ def _generate_single_attempt(
         if not avail:
             break
 
-        # Pick capital closest to geopolitical anchor
         cap = min(avail, key=lambda p: (p.center[0] / width - ax) ** 2 + (p.center[1] / height - ay) ** 2)
         nid = f"nation_{idx + 1}"
 
-        # BFS expand to target_size within same landmass
         owned: list[Province] = [cap]
         used_provs.add(cap.id)
         frontier = deque([cap])
@@ -711,20 +1092,19 @@ def _generate_single_attempt(
 
         cap.is_capital = True
         cap.development = min(95, cap.development + 15)
-        cap.garrison += 1500
+        cap.garrison += 1600
 
         for p in owned:
             p.owner_id = nid
 
-        # Compute nation label position (centroid of owned provinces)
         lx = round(sum(p.center[0] for p in owned) / len(owned), 1)
         ly = round(sum(p.center[1] for p in owned) / len(owned), 1)
 
         total_gold = sum(p.gold_yield for p in owned)
         total_food = sum(p.food_yield for p in owned)
         tier = preset["tier"]
-        base_treasury = 1200 if tier == "strong" else (850 if tier == "medium" else 520)
-        base_manpower = sum(p.garrison for p in owned) + (4000 if tier == "strong" else (2500 if tier == "medium" else 1200))
+        base_treasury = 1300 if tier == "strong" else (900 if tier == "medium" else 560)
+        base_manpower = sum(p.garrison for p in owned) + (4200 if tier == "strong" else (2600 if tier == "medium" else 1300))
 
         nations.append(Nation(
             id=nid,
@@ -734,19 +1114,14 @@ def _generate_single_attempt(
             tier=tier,
             color=preset["color"],
             capital_province_id=cap.id,
-            treasury=base_treasury + total_gold * 12,
-            food=1000 + total_food * 20,
+            treasury=base_treasury + total_gold * 10,
+            food=1100 + total_food * 18,
             manpower=base_manpower,
             control=int(np.mean([p.control for p in owned])),
             unrest=int(np.mean([p.unrest for p in owned])),
             province_count=len(owned),
             label_pos=[lx, ly],
         ))
-
-    # Mark minor stepping-stone islands as chokepoints
-    for p in land_provs:
-        if prov_meta_region[p.id] == "minor_island":
-            p.is_chokepoint = True
 
     sea_name = SEA_NAMES[seed % len(SEA_NAMES)]
     return MapGraph(

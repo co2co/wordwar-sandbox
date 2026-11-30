@@ -26,11 +26,38 @@ def test_generate_map_has_mainland_islands_ports_and_full_connectivity():
         ports = [p for p in land_provs if p.is_port]
         islands = [p for p in land_provs if p.terrain == "island"]
 
-        assert len(land_provs) >= 30
-        assert len(sea_provs) >= 8
-        assert len(ports) >= 8
-        assert len(islands) >= 3, f"Seed {seed} missing main + stepping-stone island provinces"
-        assert len(m.coastline_loops) >= 3, f"Seed {seed} should have mainland + main island + stepping-stone coastlines"
+        assert len(land_provs) >= 55
+        assert len(sea_provs) >= 12
+        assert len(ports) >= 12
+        assert len(islands) >= 5, f"Seed {seed} missing Japan/Taiwan/Ryukyu/Hainan island provinces"
+        assert len(m.coastline_loops) >= 4, f"Seed {seed} should have mainland + multiple island coastlines"
+
+        terrains = {p.terrain for p in land_provs}
+        assert "desert" in terrains, f"Seed {seed} missing Western Regions desert terrain"
+        assert "steppe" in terrains, f"Seed {seed} missing Northern Mongolia steppe terrain"
+
+        landmarks = {p.landmark for p in land_provs if p.landmark}
+        assert landmarks == {"fortress", "granary", "gold_port", "imperial_seat"}
+
+        resources = {p.resource for p in land_provs if p.resource}
+        assert resources == {"horses", "iron", "salt", "timber"}
+
+        passes = [p for p in land_provs if p.is_chokepoint]
+        pass_names = {p.name for p in passes}
+        assert pass_names == {"嘉峪关", "剑门关", "函谷关", "居庸关", "山海关"}
+        # Verify geographical anchoring (Jiayuguan in West, Shanhaiguan in Northeast)
+        jiayu = next(p for p in passes if p.name == "嘉峪关")
+        shanhai = next(p for p in passes if p.name == "山海关")
+        assert jiayu.center[0] < m.width * 0.38
+        assert shanhai.center[0] > m.width * 0.52
+        # Strict regional fencing: Chengdu must stay in Sichuan (not Tibet), Panyu in Pearl River Delta
+        for p in land_provs:
+            if p.name == "成都郡":
+                assert 0.27 <= p.center[0] / m.width <= 0.44
+                assert 0.52 <= p.center[1] / m.height <= 0.68
+            if p.name == "番禺郡":
+                assert 0.46 <= p.center[0] / m.width <= 0.63
+                assert 0.65 <= p.center[1] / m.height <= 0.82
 
         # Check full land + sea connectivity
         prov_map = {p.id: p for p in m.provinces}
@@ -57,6 +84,42 @@ def test_api_map_generate_endpoint():
     assert resp_map.status_code == 200
     data = resp_map.json()
     assert len(data["nations"]) == 7
-    assert data["width"] == 1600
-    assert data["height"] == 960
-    assert len(data["coastline_loops"]) >= 2
+    assert data["width"] == 2200
+    assert data["height"] == 1320
+    assert len(data["coastline_loops"]) >= 4
+
+
+def test_isolated_enclave_supply_cutoff_penalty():
+    from backend.app.sim.engine import SimulationSession
+    from backend.app.sim.schemas import NationOrder
+
+    m = generate_map(seed=202660, nation_count=5)
+    sess = SimulationSession(m)
+    snap0 = sess.latest
+    n1 = next(n for n in snap0.nations if n.id == "nation_1")
+    # Pick a non-port inland province far from nation_1's capital and assign it to nation_1 as an isolated enclave
+    n1_owned = {pid for pid, pd in snap0.provinces.items() if pd.owner_id == "nation_1"}
+    inland_far = next(
+        p.id
+        for p in m.provinces
+        if p.kind == "land"
+        and not p.is_port
+        and p.id not in n1_owned
+        and all(nb not in n1_owned for nb in p.neighbors)
+    )
+    snap0.provinces[inland_far].owner_id = "nation_1"
+    snap0.provinces[inland_far].control = 70
+    snap0.provinces[inland_far].unrest = 15
+    snap0.provinces[inland_far].garrison = 1000
+
+    calm_orders = {
+        n.id: NationOrder(nation_id=n.id, policy="farm", attacks=[], diplomacy=[], edict="静观")
+        for n in snap0.nations
+    }
+    snap1 = sess.step_one_quarter(orders_override=calm_orders)
+    enclave = snap1.provinces[inland_far]
+    assert enclave.is_isolated is True
+    assert enclave.control < 70
+    assert enclave.unrest > 15
+    assert any("【后路断绝】" in ev.text for ev in snap1.events)
+

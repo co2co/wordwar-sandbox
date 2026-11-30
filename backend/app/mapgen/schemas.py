@@ -4,9 +4,11 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-TerrainType = Literal["plains", "hills", "mountain", "forest", "marsh", "island", "sea"]
+TerrainType = Literal["plains", "hills", "mountain", "forest", "marsh", "steppe", "desert", "island", "sea"]
 ProvinceKind = Literal["land", "sea"]
 EdgeKind = Literal["land", "mountain_pass", "river", "sea", "port"]
+LandmarkKind = Literal["fortress", "granary", "gold_port", "imperial_seat"]
+ResourceKind = Literal["horses", "iron", "salt", "timber"]
 
 
 class MountainPeak(BaseModel):
@@ -30,6 +32,10 @@ class Province(BaseModel):
     is_capital: bool = False
     is_port: bool = False
     is_chokepoint: bool = False
+    landmark: LandmarkKind | None = None
+    landmark_name: str = ""
+    resource: ResourceKind | None = None
+    resource_name: str = ""
     center: list[float]
     rings: list[list[list[float]]]
     elevation: float

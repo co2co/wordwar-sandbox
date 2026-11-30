@@ -34,6 +34,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 });
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [assetVersion, setAssetVersion] = useState(0);
+  const [animPhase, setAnimPhase] = useState(0);
   const draggingRef = useRef<{ active: boolean; moved: boolean; startX: number; startY: number; origX: number; origY: number }>({
     active: false,
     moved: false,
@@ -73,6 +74,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     });
   }, [map.nations]);
 
+  // Lightweight ~18fps ambient animation loop for marching arrows & wonder golden breath
+  useEffect(() => {
+    let rafId = 0;
+    let lastTs = 0;
+    const startTs = performance.now();
+    const tick = (now: number) => {
+      if (now - lastTs >= 55) {
+        lastTs = now;
+        setAnimPhase((now - startTs) / 1000);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
+
   // Draw canvas on any state change
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -103,9 +120,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       hoveredProvinceId: hoveredId,
       zoom: transform.scale,
       battles,
+      animPhase,
     });
     ctx.restore();
-  }, [map, layer, showLabels, showRoutes, selectedProvinceId, selectedNationId, hoveredId, transform, battles, assetVersion]);
+  }, [map, layer, showLabels, showRoutes, selectedProvinceId, selectedNationId, hoveredId, transform, battles, assetVersion, animPhase]);
 
   const clientToMap = (clientX: number, clientY: number) => {
     const rect = containerRef.current!.getBoundingClientRect();
