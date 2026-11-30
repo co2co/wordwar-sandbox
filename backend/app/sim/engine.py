@@ -24,6 +24,7 @@ from .schemas import (
     MonarchProfile,
     NationOrder,
     NationSnapshot,
+    PactResponse,
     PolicyType,
     PrisonerDecision,
     ProvinceDynamic,
@@ -238,13 +239,12 @@ def create_initial_monarch(nation_id: str, seed: int) -> MonarchProfile:
     preset = _INITIAL_MONARCH_PRESETS.get(nation_id)
     if preset:
         name = f"{preset['surname']}{preset['first']}"
-        age = int(preset["age"]) + int(rng.integers(-3, 4))
-        traits = list(preset["traits"])
+        age = int(preset["age"]) + int(rng.integers(-5, 6))
     else:
         name = f"赵{_SUCCESSOR_GIVEN_POOL[int(rng.integers(0, len(_SUCCESSOR_GIVEN_POOL)))]}"
-        age = int(rng.integers(32, 46))
-        picked = rng.choice(_MONARCH_TRAIT_IDS, size=2, replace=False)
-        traits = [str(t) for t in picked]
+        age = int(rng.integers(28, 48))
+    picked = rng.choice(_MONARCH_TRAIT_IDS, size=2, replace=False)
+    traits = [str(t) for t in picked]
     lifespan = int(rng.integers(max(age + 8, 56), 74))
     return MonarchProfile(name=name, generation=1, age=age, lifespan=lifespan, traits=traits)
 
@@ -558,6 +558,18 @@ class SimulationSession:
             if h.status == "active" and h.nation_id != nation_id and h.loyalty <= 68 and treasury >= POACH_COST
         ]
 
+        pending_pacts = [
+            {
+                "pact_id": p.id,
+                "from_nation": p.proposer_id,
+                "kind": p.kind,
+                "target_nation": p.target_id,
+                "note": p.note,
+            }
+            for p in snap.pacts
+            if p.status == "pending" and p.partner_id == nation_id
+        ]
+
         council_prop = self.build_council_proposal(snap)
         return {
             "owned_provinces": owned_ids,
@@ -573,6 +585,7 @@ class SimulationSession:
             "build_hints": can_build,
             "captured_prisoners": captured_prisoners,
             "poachable_heroes": poachable_heroes,
+            "pending_pacts": pending_pacts,
             "council_proposal": council_prop.model_dump() if council_prop else None,
         }
 
@@ -840,10 +853,9 @@ class SimulationSession:
                 n.monarch = create_initial_monarch(n.id, self.map.seed)
         nation_map = {n.id: n for n in nations}
         diplo: dict[str, dict[str, RelationStatus]] = {k: dict(v) for k, v in prev.diplomacy.items()}
-        pacts: list[SecretPact] = [p.model_copy(deep=True) for p in prev.pacts if p.status == "active"]
-        if new_pacts:
-            for npact in new_pacts:
-                pacts.append(npact.model_copy(deep=True))
+        pacts: list[SecretPact] = [
+            p.model_copy(deep=True) for p in prev.pacts if p.status in ("active", "pending")
+        ]
         heroes: list[HeroRecord] = (
             [h.model_copy(deep=True) for h in prev.heroes]
             if prev.heroes
@@ -877,6 +889,36 @@ class SimulationSession:
             else:
                 cands = self.build_candidates(prev, n.id)
                 orders[n.id] = self.mock_decide(prev, n, cands, rng)
+
+        # 1.5 Handshake: resolve pending pacts from previous turn, then append newly proposed pacts
+        for pact in pacts:
+            if pact.status != "pending":
+                continue
+            p_order = orders.get(pact.partner_id)
+            resp = p_order.pact_response if p_order else None
+            if resp and resp.pact_id == pact.id and resp.decision == "accept":
+                pact.status = "active"
+                pact.due_turn = next_turn + 2
+                p_a = nation_map.get(pact.proposer_id)
+                p_b = nation_map.get(pact.partner_id)
+                if p_a and p_b:
+                    kind_cn = (
+                        f"共击{nation_map[pact.target_id].name}"
+                        if pact.kind == "joint_attack" and pact.target_id in nation_map
+                        else "互不侵犯"
+                    )
+                    events.append(SimEvent(
+                        turn=next_turn, year=next_year, season=next_season, kind="pact",
+                        text=f"【密约达成】{p_b.name}答应了{p_a.name}的私下提议，双方暗中缔结「{kind_cn}」密约！",
+                        nation_ids=[p_a.id, p_b.id], major=False,
+                    ))
+            else:
+                # Rejected or ignored -> expires cleanly without betrayal penalty
+                pact.status = "expired"
+
+        if new_pacts:
+            for npact in new_pacts:
+                pacts.append(npact.model_copy(deep=True))
 
         # 2. Diplomacy Phase
         for nid, order in orders.items():
@@ -1368,7 +1410,8 @@ class SimulationSession:
                 atk_gen = max(atk_gens, key=lambda h: h.valor) if atk_gens else None
                 def_gens = [h for h in heroes if h.status == "active" and h.nation_id == def_id and h.role == "general"] if def_id else []
                 def_gen = max(def_gens, key=lambda h: h.valor) if def_gens else None
-                if def_id is not None:
+                pre_turn_owner = prev.provinces[atk.target_province_id].owner_id if atk.target_province_id in prev.provinces else None
+                if def_id is not None and pre_turn_owner == def_id:
                     hostile_pairs.add((nid, def_id))
 
                 atk_mult = 1.0

@@ -1338,6 +1338,11 @@ body,
   font-weight: 600;
 }
 
+.pact-tag.pending {
+  background: rgba(110, 96, 78, 0.15);
+  color: #5b4d3e;
+}
+
 .nation-heroes-row {
   display: flex;
   flex-wrap: wrap;

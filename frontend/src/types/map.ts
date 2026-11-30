@@ -86,7 +86,7 @@ export interface SecretPact {
   target_id?: string | null;
   created_turn: number;
   due_turn: number;
-  status: 'active' | 'fulfilled' | 'betrayed' | 'expired';
+  status: 'pending' | 'active' | 'fulfilled' | 'betrayed' | 'expired';
   proposer_acted?: boolean;
   partner_acted?: boolean;
   note?: string;

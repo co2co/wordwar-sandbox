@@ -3,7 +3,7 @@ from __future__ import annotations
 from backend.app.mapgen.generator import generate_map
 from backend.app.sim.engine import MONARCH_TRAITS_CATALOG, SimulationSession
 from backend.app.sim.llm_runner import parse_monarch_order_json
-from backend.app.sim.schemas import DiplomaticAction, NationOrder, SecretPact
+from backend.app.sim.schemas import DiplomaticAction, NationOrder, PactResponse, SecretPact
 
 
 def test_initial_monarch_and_aging_succession():
@@ -15,6 +15,13 @@ def test_initial_monarch_and_aging_succession():
     assert len(n1.monarch.traits) == 2
     assert all(t in MONARCH_TRAITS_CATALOG for t in n1.monarch.traits)
     assert n1.reputation == 100
+
+    # Different seeds should produce randomized initial traits across games
+    trait_sets = {
+        tuple(SimulationSession(generate_map(seed=1000 + s, nation_count=5)).latest.nations[0].monarch.traits)  # type: ignore[union-attr]
+        for s in range(6)
+    }
+    assert len(trait_sets) >= 3
 
     # Force monarch to reach lifespan next turn
     old_name = n1.monarch.name
@@ -176,4 +183,50 @@ def test_rule_ai_respects_reputation_for_alliances():
     for seed_i in range(25):
         order = sess.mock_decide(snap, weak_nat, cands, np.random.default_rng(seed_i))
         assert not any(d.action == "propose_alliance" for d in order.diplomacy)
+
+
+def test_pending_pact_cannot_trigger_betrayal_until_accepted():
+    m = generate_map(seed=202616, nation_count=5)
+    sess = SimulationSession(m)
+    # Turn 1: nation_4 proposes a pending non_aggression pact to nation_5,
+    # while nation_5 declares war on nation_4 in the SAME turn (never accepted!).
+    pending_pact = SecretPact(
+        id="p_pending_1",
+        kind="non_aggression",
+        proposer_id="nation_4",
+        partner_id="nation_5",
+        created_turn=1,
+        due_turn=3,
+        status="pending",
+    )
+    orders_t1 = {
+        n.id: NationOrder(
+            nation_id=n.id,
+            policy="farm",
+            diplomacy=[DiplomaticAction(action="declare_war", target_nation_id="nation_4")] if n.id == "nation_5" else [],
+            attacks=[],
+            edict="测试",
+        )
+        for n in sess.latest.nations
+    }
+    snap1 = sess.step_one_quarter(orders_override=orders_t1, new_pacts=[pending_pact])
+    n5 = next(n for n in snap1.nations if n.id == "nation_5")
+    # Must NOT be branded a betrayer because nation_5 never accepted!
+    assert n5.reputation == 100
+    assert not any(ev.kind == "betrayal" for ev in snap1.events)
+
+    # Turn 2: nation_5 explicitly accepts a pending pact -> becomes active, then betrayal applies if broken
+    orders_t2 = {
+        n.id: NationOrder(
+            nation_id=n.id,
+            policy="farm",
+            pact_response=PactResponse(pact_id="p_pending_1", decision="accept") if n.id == "nation_5" else None,
+            edict="接受密约",
+        )
+        for n in snap1.nations
+    }
+    snap2 = sess.step_one_quarter(orders_override=orders_t2)
+    assert any(p.id == "p_pending_1" and p.status == "active" for p in snap2.pacts)
+    assert any(ev.kind == "pact" and "【密约达成】" in ev.text for ev in snap2.events)
+
 

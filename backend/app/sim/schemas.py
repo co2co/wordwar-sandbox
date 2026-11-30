@@ -10,7 +10,8 @@ PolicyType = Literal["farm", "tax", "pacify", "recruit", "fortify", "trade"]
 RelationStatus = Literal["neutral", "allied", "war", "truce", "vassal", "overlord"]
 DiploActionType = Literal["declare_war", "propose_alliance", "propose_peace", "demand_vassal", "break_alliance"]
 PactKind = Literal["joint_attack", "non_aggression"]
-PactStatus = Literal["active", "fulfilled", "betrayed", "expired"]
+PactStatus = Literal["pending", "active", "fulfilled", "betrayed", "expired"]
+PactDecisionType = Literal["accept", "reject"]
 HeroRole = Literal["general", "strategist"]
 HeroStatus = Literal["active", "captured", "dead"]
 PrisonerActionType = Literal["recruit", "execute", "ransom"]
@@ -57,6 +58,11 @@ class PrisonerDecision(BaseModel):
     action: PrisonerActionType
 
 
+class PactResponse(BaseModel):
+    pact_id: str
+    decision: PactDecisionType
+
+
 class SecretPact(BaseModel):
     id: str
     kind: PactKind
@@ -94,6 +100,7 @@ class NationOrder(BaseModel):
     build: str | None = None
     prisoner_action: PrisonerDecision | None = None
     poach_hero_id: str | None = None
+    pact_response: PactResponse | None = None
     council_vote: CouncilVoteType | None = None
     edict: str = ""
     memory: str = ""

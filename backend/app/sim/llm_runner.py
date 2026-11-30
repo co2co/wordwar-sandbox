@@ -19,7 +19,7 @@ from .engine import (
     SEASON_CN,
     SimulationSession,
 )
-from .schemas import AttackOrder, DiplomaticAction, NationOrder, PolicyType, PrisonerDecision, SecretPact
+from .schemas import AttackOrder, DiplomaticAction, NationOrder, PactResponse, PolicyType, PrisonerDecision, SecretPact
 
 DIPLO_CN = {
     "declare_war": "宣战",
@@ -191,6 +191,15 @@ def parse_monarch_order_json(
     poach_raw = str(obj.get("poach_hero_id") or "").strip()
     poach_hero_id = poach_raw if poach_raw in valid_poach_ids else None
 
+    valid_pending_pacts = {p["pact_id"] for p in (candidates.get("pending_pacts") or []) if isinstance(p, dict) and p.get("pact_id")}
+    pact_response: PactResponse | None = None
+    pr_raw = obj.get("pact_response")
+    if isinstance(pr_raw, dict) and valid_pending_pacts:
+        pid_str = str(pr_raw.get("pact_id") or "").strip()
+        dec_str = _normalize_enum(pr_raw.get("decision"), {"accept", "reject"})
+        if pid_str in valid_pending_pacts and dec_str:
+            pact_response = PactResponse(pact_id=pid_str, decision=dec_str)  # type: ignore[arg-type]
+
     council_vote = None
     if candidates.get("council_proposal"):
         council_vote = _normalize_enum(obj.get("council_vote"), {"yes", "no", "abstain"})
@@ -228,6 +237,7 @@ def parse_monarch_order_json(
         build=build_choice,
         prisoner_action=prisoner_action,
         poach_hero_id=poach_hero_id,
+        pact_response=pact_response,
         council_vote=council_vote,  # type: ignore[arg-type]
         edict=edict,
         memory=memory_note,
@@ -293,6 +303,28 @@ def _build_nation_brief(
             pact_lines.append(f"与{other_name}密约共击{tgt_name}（剩余{remain}季，违约/背刺将暴跌信誉）")
         else:
             pact_lines.append(f"与{other_name}密约互不侵犯（剩余{remain}季，背刺突袭将暴跌信誉）")
+    pending_lines: list[str] = []
+    outgoing_pending_lines: list[str] = []
+    for p in snap.pacts:
+        if p.status != "pending":
+            continue
+        if p.partner_id == nation_id:
+            from_name = nation_by_id[p.proposer_id].name if p.proposer_id in nation_by_id else p.proposer_id
+            if p.kind == "joint_attack" and p.target_id:
+                tgt_name = nation_by_id[p.target_id].name if p.target_id in nation_by_id else p.target_id
+                pending_lines.append(f"{from_name}提议共击{tgt_name}（pact_id:{p.id}，可在 pact_response 填 accept 或 reject）")
+            else:
+                pending_lines.append(f"{from_name}提议互不侵犯（pact_id:{p.id}，可在 pact_response 填 accept 或 reject）")
+        elif p.proposer_id == nation_id:
+            to_name = nation_by_id[p.partner_id].name if p.partner_id in nation_by_id else p.partner_id
+            if p.kind == "joint_attack" and p.target_id:
+                tgt_name = nation_by_id[p.target_id].name if p.target_id in nation_by_id else p.target_id
+                outgoing_pending_lines.append(f"已向{to_name}提议共击{tgt_name}（对方本季才会答复，请耐心等待勿重复发送）")
+            else:
+                outgoing_pending_lines.append(f"已向{to_name}提议互不侵犯（对方本季才会答复，请耐心等待勿重复发送）")
+    pending_block = f"待答复密约提议：{'；'.join(pending_lines)}\n" if pending_lines else ""
+    outgoing_block = f"已发出待对方答复的密约：{'；'.join(outgoing_pending_lines)}\n" if outgoing_pending_lines else ""
+
     pacts_block = f"当前生效密约：{'；'.join(pact_lines)}\n" if pact_lines else ""
 
     own_heroes = [h for h in snap.heroes if h.status == "active" and h.nation_id == nation_id]
@@ -327,6 +359,8 @@ def _build_nation_brief(
         f"{prisoners_line}"
         f"已生效法典：{laws_str} | 已建成战略基建：{blds_str}\n"
         f"{pacts_block}"
+        f"{pending_block}"
+        f"{outgoing_block}"
         f"本国郡县：{'；'.join(prov_lines)}\n"
         f"外交态势：{'；'.join(diplo_lines) or '暂无'}\n"
     )
@@ -486,8 +520,20 @@ def iter_llm_quarter_events(
                 if isinstance(pact_info, dict):
                     p_kind = pact_info.get("kind")
                     p_target = pact_info.get("target")
+                    pair_set = {n.id, secret_note["to"]}
+                    duplicate_exists = any(
+                        ep.status in ("active", "pending")
+                        and {ep.proposer_id, ep.partner_id} == pair_set
+                        and ep.kind == p_kind
+                        and (p_kind != "joint_attack" or ep.target_id == p_target)
+                        for ep in (*snap_before.pacts, *new_pacts)
+                    )
                     pact_id = f"pact_{snap_before.turn + 1}_{n.id}_{secret_note['to']}"
-                    if p_kind == "joint_attack" and p_target:
+                    if duplicate_exists:
+                        next_inbox.setdefault(secret_note["to"], []).append(
+                            f"来自{n.name}的密信：{secret_note['text']}"
+                        )
+                    elif p_kind == "joint_attack" and p_target:
                         tgt_name = nation_name_map.get(p_target, p_target)
                         pact_label = f"密约·共击{tgt_name}"
                         new_pacts.append(
@@ -499,6 +545,7 @@ def iter_llm_quarter_events(
                                 target_id=p_target,
                                 created_turn=snap_before.turn + 1,
                                 due_turn=snap_before.turn + 3,
+                                status="pending",
                                 note=secret_note["text"],
                             )
                         )
@@ -521,6 +568,7 @@ def iter_llm_quarter_events(
                                 partner_id=secret_note["to"],
                                 created_turn=snap_before.turn + 1,
                                 due_turn=snap_before.turn + 3,
+                                status="pending",
                                 note=secret_note["text"],
                             )
                         )

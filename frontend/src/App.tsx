@@ -1099,30 +1099,34 @@ export const App: React.FC = () => {
               </section>
             )}
 
-            {/* Active Secret Pacts (God-view Diplomacy tracker) */}
-            {viewedSnap?.pacts && viewedSnap.pacts.some((p) => p.status === 'active') && (
+            {/* Active & Pending Secret Pacts (God-view Diplomacy tracker) */}
+            {viewedSnap?.pacts && viewedSnap.pacts.some((p) => p.status === 'active' || p.status === 'pending') && (
               <section className="card pact-card">
                 <div className="card-title">
                   <span>暗流密约（上帝视角）</span>
                   <span className="muted-tag">
-                    {viewedSnap.pacts.filter((p) => p.status === 'active').length} 份生效中
+                    {viewedSnap.pacts.filter((p) => p.status === 'active').length} 生效 ·{' '}
+                    {viewedSnap.pacts.filter((p) => p.status === 'pending').length} 待答复
                   </span>
                 </div>
                 <div className="pact-list">
                   {viewedSnap.pacts
-                    .filter((p) => p.status === 'active')
+                    .filter((p) => p.status === 'active' || p.status === 'pending')
                     .map((p) => {
                       const aName = nationById.get(p.proposer_id)?.name ?? p.proposer_id;
                       const bName = nationById.get(p.partner_id)?.name ?? p.partner_id;
                       const tName = p.target_id ? (nationById.get(p.target_id)?.name ?? p.target_id) : '';
                       const remain = Math.max(1, p.due_turn - viewedSnap.turn);
+                      const isPending = p.status === 'pending';
                       return (
                         <div key={p.id} className="pact-item">
-                          <span className="pact-tag">
+                          <span className={`pact-tag ${isPending ? 'pending' : ''}`}>
+                            {isPending ? '待答复·' : ''}
                             {p.kind === 'joint_attack' ? `共击${tName}` : '互不侵犯'}
                           </span>
                           <span>
-                            {aName} ↔ {bName}（余 {remain} 季）
+                            {aName} {isPending ? '→' : '↔'} {bName}
+                            {isPending ? '（待对方下季表态）' : `（余 ${remain} 季）`}
                           </span>
                         </div>
                       );
