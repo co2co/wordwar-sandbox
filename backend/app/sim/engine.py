@@ -223,62 +223,6 @@ class SimulationSession:
         new_sess.truces = {}
         return new_sess
 
-    def apply_divine_intervention(self, kind: str, province_id: str, custom_note: str = "") -> SimEvent:
-        """Apply an impartial God-view macro omen/disaster to a chosen province."""
-        snap = self.latest
-        if province_id not in snap.provinces:
-            raise ValueError(f"无效的陆地郡县 ID：{province_id}")
-        pd = snap.provinces[province_id]
-        ps = self.prov_static[province_id]
-        owner = next((n for n in snap.nations if n.id == pd.owner_id and n.is_alive), None)
-
-        if kind == "bumper_harvest":
-            pd.development = min(98, pd.development + 6)
-            pd.unrest = max(0, pd.unrest - 12)
-            if owner:
-                owner.food += 600
-            desc = f"【天命·丰年】{ps.name}迎来大丰收，粮仓暴涨，地方非常稳定。"
-        elif kind == "drought_famine":
-            pd.development = max(15, pd.development - 5)
-            pd.unrest = min(95, pd.unrest + 18)
-            if owner:
-                owner.food = max(0, owner.food - 500)
-            desc = f"【天命·大旱】{ps.name}遭遇严重大旱，粮食大幅减产，百姓怨声载道。"
-        elif kind == "plague":
-            pd.garrison = max(200, int(pd.garrison * 0.78))
-            pd.unrest = min(95, pd.unrest + 16)
-            desc = f"【天命·灾疫】{ps.name}爆发严重瘟疫，驻军和百姓损失惨重，人心惶惶。"
-        elif kind == "bandits":
-            pd.control = max(20, pd.control - 18)
-            pd.unrest = min(95, pd.unrest + 20)
-            pd.garrison = max(200, int(pd.garrison * 0.85))
-            desc = f"【天命·流寇】{ps.name}冒出大批流寇四处劫掠，中央控制力大幅下滑。"
-        else:
-            raise ValueError(f"不支持的天命类型：{kind}")
-
-        if custom_note.strip():
-            desc += f"（{custom_note.strip()[:60]}）"
-
-        # Refresh owner aggregates if owned
-        if owner:
-            owned_ids = [pid for pid, p_dyn in snap.provinces.items() if p_dyn.owner_id == owner.id]
-            owner.manpower = sum(snap.provinces[pid].garrison for pid in owned_ids)
-            owner.control = int(round(sum(snap.provinces[pid].control for pid in owned_ids) / max(1, len(owned_ids))))
-            owner.unrest = int(round(sum(snap.provinces[pid].unrest for pid in owned_ids) / max(1, len(owned_ids))))
-
-        ev = SimEvent(
-            turn=snap.turn,
-            year=snap.year,
-            season=snap.season,
-            kind="disaster",
-            text=desc,
-            nation_ids=[owner.id] if owner else [],
-            major=True,
-        )
-        snap.events.append(ev)
-        snap.has_major_event = True
-        return ev
-
     def export_chronicle_markdown(self) -> str:
         """Export complete battle & chronicle history as a clean Markdown document."""
         lines = [

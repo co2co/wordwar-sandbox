@@ -20,6 +20,43 @@ function traceRing(ctx: CanvasRenderingContext2D, ring: number[][]) {
   ctx.closePath();
 }
 
+function extractOuterBoundarySegments(provs: Province[]): [number, number, number, number][] {
+  const edgeMap = new Map<string, { seg: [number, number, number, number]; count: number }>();
+  const q = (v: number) => Math.round(v * 2) / 2;
+
+  for (const prov of provs) {
+    for (const ring of prov.rings) {
+      if (ring.length < 3) continue;
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i];
+        const b = ring[(i + 1) % ring.length];
+        const ax = q(a[0]);
+        const ay = q(a[1]);
+        const bx = q(b[0]);
+        const by = q(b[1]);
+        if (ax === bx && ay === by) continue;
+        const ka = `${ax},${ay}`;
+        const kb = `${bx},${by}`;
+        const key = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+        const existing = edgeMap.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          edgeMap.set(key, { seg: [a[0], a[1], b[0], b[1]], count: 1 });
+        }
+      }
+    }
+  }
+
+  const outer: [number, number, number, number][] = [];
+  for (const entry of edgeMap.values()) {
+    if (entry.count === 1) {
+      outer.push(entry.seg);
+    }
+  }
+  return outer;
+}
+
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
   const r = parseInt(clean.slice(0, 2), 16);
@@ -288,6 +325,7 @@ export function renderParchmentMap(
     showLabels: boolean;
     showRoutes: boolean;
     selectedProvinceId: string | null;
+    selectedNationId?: string | null;
     hoveredProvinceId: string | null;
     zoom: number;
     battles?: BattleRecord[];
@@ -483,7 +521,46 @@ export function renderParchmentMap(
     ctx.restore();
   }
 
-  // 9. Highlight selected / hovered province + reachable neighbors
+  // 9a. Highlight entire selected nation territory (including enclaves/exclaves)
+  if (opts.selectedNationId) {
+    const nationProvs = map.provinces.filter(
+      (p) => p.kind === 'land' && p.owner_id === opts.selectedNationId && p.rings.length > 0,
+    );
+    if (nationProvs.length > 0) {
+      // Soft luminous fill over all owned provinces (mainland + exclaves)
+      ctx.save();
+      ctx.beginPath();
+      for (const prov of nationProvs) {
+        for (const ring of prov.rings) traceRing(ctx, ring);
+      }
+      ctx.fillStyle = 'rgba(255, 246, 196, 0.30)';
+      ctx.fill();
+      ctx.restore();
+
+      // Crisp double-stroke outer border around every contiguous territory & exclave
+      const outerSegs = extractOuterBoundarySegments(nationProvs);
+      if (outerSegs.length > 0) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (const [x1, y1, x2, y2] of outerSegs) {
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+        }
+        ctx.strokeStyle = 'rgba(255, 245, 200, 0.88)';
+        ctx.lineWidth = 6.4;
+        ctx.stroke();
+
+        ctx.strokeStyle = '#9c3d1e';
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  // 9b. Highlight selected / hovered province + reachable neighbors
   const activeId = opts.selectedProvinceId ?? opts.hoveredProvinceId;
   if (activeId) {
     const activeProv = provMap.get(activeId);

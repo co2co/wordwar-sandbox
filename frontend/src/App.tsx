@@ -73,6 +73,25 @@ const BLD_CN: Record<string, string> = {
   relay_station: '枢密驿站',
 };
 
+const TTS_VOICES = [
+  { id: 'zh-CN-YunjianNeural', label: '云健·史官(男)' },
+  { id: 'zh-CN-YunyangNeural', label: '云扬·播音(男)' },
+  { id: 'zh-CN-YunxiNeural', label: '云希·说书(男)' },
+  { id: 'zh-CN-XiaoxiaoNeural', label: '晓晓·评述(女)' },
+] as const;
+
+type TTSStatus = 'idle' | 'loading' | 'playing' | 'error';
+
+interface TTSQueueItem {
+  id: string;
+  kind: 'secret_note' | 'chronicle';
+  label: string;
+  text: string;
+  entityId?: string;
+  voiceOverride?: string;
+  nationId?: string;
+}
+
 interface MonarchDecisionCard {
   type: 'nation_done' | 'nation_error';
   nation_id: string;
@@ -125,6 +144,7 @@ export const App: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [selectedProvId, setSelectedProvId] = useState<string | null>(null);
+  const [selectedNationId, setSelectedNationId] = useState<string | null>(null);
   const [govOpen, setGovOpen] = useState(false);
   const [govTab, setGovTab] = useState<GovTab>('profiles');
   const [govFocusEntity, setGovFocusEntity] = useState<string | null>(null);
@@ -137,11 +157,282 @@ export const App: React.FC = () => {
   const [thinkingActor, setThinkingActor] = useState<{ label: string; profile: string; model: string } | null>(null);
   const [savesOpen, setSavesOpen] = useState(false);
   const [saveList, setSaveList] = useState<SaveSlotItem[]>([]);
+  const [ttsEnabled, setTtsEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('canglan_tts_enabled');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [secretTtsEnabled, setSecretTtsEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('canglan_secret_tts_enabled');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [ttsVoice, setTtsVoice] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('canglan_tts_voice') || 'zh-CN-YunjianNeural';
+    } catch {
+      return 'zh-CN-YunjianNeural';
+    }
+  });
+  const [ttsStatus, setTtsStatus] = useState<TTSStatus>('idle');
+  const [ttsError, setTtsError] = useState<string | null>(null);
+  const [activeTtsItem, setActiveTtsItem] = useState<TTSQueueItem | null>(null);
+  const [ttsQueueCount, setTtsQueueCount] = useState<number>(0);
 
   const simRef = useRef<SimulationSummary | null>(null);
   simRef.current = sim;
   const autoRunRef = useRef(false);
   autoRunRef.current = autoRunning;
+  const ttsEnabledRef = useRef(ttsEnabled);
+  ttsEnabledRef.current = ttsEnabled;
+  const secretTtsEnabledRef = useRef(secretTtsEnabled);
+  secretTtsEnabledRef.current = secretTtsEnabled;
+  const ttsVoiceRef = useRef(ttsVoice);
+  ttsVoiceRef.current = ttsVoice;
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const ttsSeqRef = useRef(0);
+  const ttsQueueRef = useRef<TTSQueueItem[]>([]);
+  const ttsProcessingRef = useRef(false);
+  const ttsPlayResolveRef = useRef<(() => void) | null>(null);
+
+  const ttsBusy =
+    ttsStatus === 'loading' ||
+    ttsStatus === 'playing' ||
+    ttsQueueCount > 0 ||
+    activeTtsItem !== null;
+
+  const stopTts = useCallback(() => {
+    ttsSeqRef.current += 1;
+    ttsQueueRef.current = [];
+    ttsProcessingRef.current = false;
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
+    }
+    if (ttsPlayResolveRef.current) {
+      const resolve = ttsPlayResolveRef.current;
+      ttsPlayResolveRef.current = null;
+      resolve();
+    }
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.pause();
+      try {
+        audioRef.current.currentTime = 0;
+      } catch {
+        // ignore if audio not ready
+      }
+      audioRef.current.removeAttribute('src');
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    setActiveTtsItem(null);
+    setTtsQueueCount(0);
+    setTtsStatus('idle');
+    setTtsError(null);
+  }, []);
+
+  const drainTtsQueue = useCallback(async () => {
+    if (ttsProcessingRef.current) return;
+    ttsProcessingRef.current = true;
+    const seq = ttsSeqRef.current;
+
+    try {
+      while (ttsQueueRef.current.length > 0 && seq === ttsSeqRef.current) {
+        const item = ttsQueueRef.current.shift()!;
+        setActiveTtsItem(item);
+        setTtsQueueCount(ttsQueueRef.current.length);
+        setTtsStatus('loading');
+        setTtsError(null);
+
+        const controller = new AbortController();
+        ttsAbortRef.current = controller;
+
+        try {
+          const payload: Record<string, string> = { text: item.text };
+          if (item.entityId) payload.entity_id = item.entityId;
+          if (item.voiceOverride) payload.voice = item.voiceOverride;
+
+          const resp = await fetch('/api/tts/speak', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: controller.signal,
+          });
+          if (!resp.ok) {
+            let detail = `HTTP ${resp.status}`;
+            try {
+              const errJson = await resp.json();
+              if (errJson?.detail) detail = String(errJson.detail);
+            } catch {
+              // ignore non-json error body
+            }
+            throw new Error(detail);
+          }
+
+          const blob = await resp.blob();
+          if (seq !== ttsSeqRef.current) break;
+
+          const url = URL.createObjectURL(blob);
+          audioUrlRef.current = url;
+          if (!audioRef.current) {
+            audioRef.current = new Audio();
+          }
+          const audio = audioRef.current;
+
+          await new Promise<void>((resolve, reject) => {
+            const cleanup = () => {
+              audio.onended = null;
+              audio.onerror = null;
+              if (ttsPlayResolveRef.current === finish) {
+                ttsPlayResolveRef.current = null;
+              }
+              if (audioUrlRef.current === url) {
+                URL.revokeObjectURL(url);
+                audioUrlRef.current = null;
+              }
+            };
+            const finish = () => {
+              cleanup();
+              resolve();
+            };
+            ttsPlayResolveRef.current = finish;
+            audio.onended = finish;
+            audio.onerror = () => {
+              cleanup();
+              reject(new Error('音频播放失败'));
+            };
+            audio.src = url;
+            audio
+              .play()
+              .then(() => {
+                if (seq !== ttsSeqRef.current) {
+                  audio.pause();
+                  finish();
+                  return;
+                }
+                setTtsStatus('playing');
+              })
+              .catch((playErr) => {
+                cleanup();
+                reject(playErr);
+              });
+          });
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') break;
+          if (seq !== ttsSeqRef.current) break;
+          setTtsError(err instanceof Error ? err.message : '语音朗读失败');
+          if (ttsQueueRef.current.length === 0) {
+            setTtsStatus('error');
+          }
+        } finally {
+          if (ttsAbortRef.current === controller) {
+            ttsAbortRef.current = null;
+          }
+        }
+      }
+    } finally {
+      if (seq === ttsSeqRef.current) {
+        ttsProcessingRef.current = false;
+        setActiveTtsItem(null);
+        setTtsQueueCount(0);
+        setTtsStatus((prev) => (prev === 'error' ? 'error' : 'idle'));
+      }
+    }
+  }, []);
+
+  const enqueueTts = useCallback(
+    (item: TTSQueueItem, interrupt = false) => {
+      const trimmed = item.text.trim();
+      if (!trimmed) return;
+      if (interrupt) {
+        stopTts();
+      }
+      ttsQueueRef.current.push({ ...item, text: trimmed });
+      setTtsQueueCount(ttsQueueRef.current.length);
+      if (!ttsProcessingRef.current) {
+        setTtsStatus('loading');
+        void drainTtsQueue();
+      }
+    },
+    [stopTts, drainTtsQueue],
+  );
+
+  const speakChronicle = useCallback(
+    (text: string, voiceOverride?: string, interrupt = true) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      const chosenVoice = voiceOverride ?? ttsVoiceRef.current;
+      enqueueTts(
+        {
+          id: `chronicle-${Date.now()}`,
+          kind: 'chronicle',
+          label: '《沧澜编年史》',
+          text: trimmed,
+          entityId: 'chronicler',
+          voiceOverride: chosenVoice,
+        },
+        interrupt,
+      );
+    },
+    [enqueueTts],
+  );
+
+  const speakSecretNote = useCallback(
+    (nationId: string, nationName: string, toName: string, noteText: string, interrupt = false) => {
+      const cleaned = noteText.trim();
+      if (!cleaned) return;
+      enqueueTts(
+        {
+          id: `secret-${nationId}-${Date.now()}`,
+          kind: 'secret_note',
+          label: `${nationName}密致${toName}`,
+          text: `${nationName}密致${toName}：${cleaned}`,
+          entityId: nationId,
+          nationId,
+        },
+        interrupt,
+      );
+    },
+    [enqueueTts],
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('canglan_tts_enabled', String(ttsEnabled));
+    } catch {
+      // ignore storage errors
+    }
+  }, [ttsEnabled]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('canglan_secret_tts_enabled', String(secretTtsEnabled));
+    } catch {
+      // ignore storage errors
+    }
+  }, [secretTtsEnabled]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('canglan_tts_voice', ttsVoice);
+    } catch {
+      // ignore storage errors
+    }
+  }, [ttsVoice]);
+
+  useEffect(() => () => stopTts(), [stopTts]);
 
   const checkHegemony = useCallback((summary: SimulationSummary): string | null => {
     const alive = summary.latest.nations.filter((n) => n.is_alive !== false && n.province_count > 0);
@@ -158,6 +449,7 @@ export const App: React.FC = () => {
 
   const createNewSim = useCallback(async (seed?: number, count = nationCount) => {
     setAutoRunning(false);
+    stopTts();
     setWinnerBanner(null);
     setLoading(true);
     setError(null);
@@ -173,6 +465,7 @@ export const App: React.FC = () => {
       setViewedSnap(data.latest);
       setSeedInput(String(data.seed));
       setSelectedProvId(null);
+      setSelectedNationId(null);
       setDecisionCards([]);
       setLatestChronicle('');
       setLlmFailures([]);
@@ -197,6 +490,7 @@ export const App: React.FC = () => {
 
   const loadSaveById = useCallback(async (simId: string) => {
     setAutoRunning(false);
+    stopTts();
     setWinnerBanner(null);
     setLoading(true);
     setError(null);
@@ -208,6 +502,7 @@ export const App: React.FC = () => {
       setViewedSnap(d.summary.latest);
       setSeedInput(String(d.summary.seed));
       setSelectedProvId(null);
+      setSelectedNationId(null);
       setDecisionCards(d.decisions || []);
       setLatestChronicle(d.chronicle || '');
       setLiveReports([]);
@@ -279,6 +574,7 @@ export const App: React.FC = () => {
   const stepSimLLM = useCallback(async (): Promise<SimulationSummary | null> => {
     const curr = simRef.current;
     if (!curr || stepping) return null;
+    stopTts();
     setStepping(true);
     setRightPanelOpen(true);
     setError(null);
@@ -289,6 +585,8 @@ export const App: React.FC = () => {
     setThinkingActor({ label: '正在等待各国国主做决定...', profile: '', model: '' });
 
     let finalSummary: SimulationSummary | null = null;
+    let streamedChronicle = '';
+    let triggeredTts = false;
     try {
       const resp = await fetch(`/api/sim/${curr.sim_id}/step-llm-stream`, {
         method: 'POST',
@@ -316,6 +614,20 @@ export const App: React.FC = () => {
             setThinkingActor({ label: `${ev.nation_name} 正在思考决策`, profile: ev.profile, model: ev.model });
           } else if (ev.type === 'nation_done' || ev.type === 'nation_error') {
             setDecisionCards((prev) => [...prev, ev as MonarchDecisionCard]);
+            if (
+              ev.type === 'nation_done' &&
+              secretTtsEnabledRef.current &&
+              ev.secret_note?.to_name &&
+              ev.secret_note?.text
+            ) {
+              speakSecretNote(
+                ev.nation_id,
+                ev.nation_name,
+                ev.secret_note.to_name,
+                ev.secret_note.text,
+                false,
+              );
+            }
           } else if (ev.type === 'live_report') {
             setLiveReports((prev) => [...prev, { text: ev.text, major: Boolean(ev.major) }]);
           } else if (ev.type === 'quarter_settled') {
@@ -326,11 +638,19 @@ export const App: React.FC = () => {
             }
           } else if (ev.type === 'chronicler_start') {
             setThinkingActor({ label: '史官正在撰写本季编年史', profile: ev.profile, model: ev.model });
+            streamedChronicle = '';
             setLatestChronicle('');
           } else if (ev.type === 'chronicler_delta') {
-            setLatestChronicle((prev) => prev + (ev.delta || ''));
+            const delta = ev.delta || '';
+            streamedChronicle += delta;
+            setLatestChronicle((prev) => prev + delta);
           } else if (ev.type === 'chronicler_done') {
+            const finalChronicle = (ev.chronicle || streamedChronicle || '').trim();
             if (ev.chronicle) setLatestChronicle(ev.chronicle);
+            if (finalChronicle && ttsEnabledRef.current) {
+              triggeredTts = true;
+              speakChronicle(finalChronicle, undefined, false);
+            }
           } else if (ev.type === 'quarter_complete') {
             if (ev.summary) {
               finalSummary = ev.summary;
@@ -342,6 +662,10 @@ export const App: React.FC = () => {
             }
           }
         }
+      }
+      if (!triggeredTts && streamedChronicle.trim() && ttsEnabledRef.current) {
+        triggeredTts = true;
+        speakChronicle(streamedChronicle.trim(), undefined, false);
       }
     } catch (err) {
       setAutoRunning(false);
@@ -359,11 +683,11 @@ export const App: React.FC = () => {
       }
     }
     return finalSummary;
-  }, [stepping, checkHegemony]);
+  }, [stepping, checkHegemony, stopTts, speakChronicle, speakSecretNote]);
 
-  // Continuous auto-simulation loop: runs next quarter right after previous finishes & auto-saves, until paused or hegemony reached
+  // Continuous auto-simulation loop: waits for chronicle TTS narration to finish before advancing next quarter
   useEffect(() => {
-    if (!autoRunning || stepping || loading || !sim) return;
+    if (!autoRunning || stepping || loading || !sim || ttsBusy) return;
     const winMsg = checkHegemony(sim);
     if (winMsg) {
       setWinnerBanner(winMsg);
@@ -376,12 +700,13 @@ export const App: React.FC = () => {
       }
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [autoRunning, stepping, loading, sim, stepSimLLM, checkHegemony]);
+  }, [autoRunning, stepping, loading, sim, ttsBusy, stepSimLLM, checkHegemony]);
 
   const jumpToTurn = useCallback(async (turn: number) => {
     const curr = simRef.current;
     if (!curr) return;
     setAutoRunning(false);
+    stopTts();
     if (turn === curr.latest.turn) {
       setViewedSnap(curr.latest);
       return;
@@ -408,6 +733,7 @@ export const App: React.FC = () => {
     const curr = simRef.current;
     if (!curr || !viewedSnap) return;
     setAutoRunning(false);
+    stopTts();
     setWinnerBanner(null);
     setStepping(true);
     try {
@@ -426,28 +752,6 @@ export const App: React.FC = () => {
       setStepping(false);
     }
   }, [viewedSnap]);
-
-  const triggerIntervention = useCallback(async (kind: string, provinceId: string) => {
-    const curr = simRef.current;
-    if (!curr || stepping) return;
-    setStepping(true);
-    setError(null);
-    try {
-      const resp = await fetch(`/api/sim/${curr.sim_id}/intervene`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind, province_id: provinceId }),
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const payload = await resp.json();
-      setSim(payload.summary);
-      setViewedSnap(payload.summary.latest);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '天命干预失败');
-    } finally {
-      setStepping(false);
-    }
-  }, [stepping]);
 
   const exportChronicle = useCallback(async () => {
     const curr = simRef.current;
@@ -536,10 +840,14 @@ export const App: React.FC = () => {
           showLabels={showLabels}
           showRoutes={showRoutes}
           selectedProvinceId={selectedProvId}
+          selectedNationId={selectedNationId}
           leftInset={sidebarOpen ? 326 : 20}
           rightInset={rightPanelOpen ? 344 : 20}
           battles={showBattles ? viewedSnap?.battles : []}
-          onSelectProvince={(p) => setSelectedProvId(p ? p.id : null)}
+          onSelectProvince={(p) => {
+            setSelectedNationId(null);
+            setSelectedProvId(p ? p.id : null);
+          }}
         />
       ) : (
         <div className="map-placeholder">
@@ -772,6 +1080,76 @@ export const App: React.FC = () => {
                     />
                     <span>《沧澜编年史》</span>
                   </span>
+                  <div className="chronicle-tts-controls">
+                    <button
+                      type="button"
+                      className={`tts-mini-btn ${ttsBusy ? 'active' : ''}`}
+                      onClick={() => {
+                        if (ttsBusy) {
+                          stopTts();
+                        } else {
+                          void speakChronicle(latestChronicle);
+                        }
+                      }}
+                      title={ttsBusy ? '停止朗读当前编年史' : '朗读当前编年史'}
+                    >
+                      {ttsStatus === 'loading' ? '合成中' : ttsStatus === 'playing' ? '停止' : '朗读'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`tts-mini-btn ${ttsEnabled ? 'enabled' : ''}`}
+                      onClick={() => {
+                        setTtsEnabled((prev) => {
+                          if (prev) stopTts();
+                          return !prev;
+                        });
+                      }}
+                      title="每回合自动朗读编年史开关"
+                    >
+                      {ttsEnabled ? '播报:开' : '播报:关'}
+                    </button>
+                  </div>
+                </div>
+                <div className="chronicle-tts-bar">
+                  <label className="tts-voice-label">
+                    <span>音色</span>
+                    <select
+                      className="tts-voice-select"
+                      value={ttsVoice}
+                      onChange={(e) => {
+                        const nextVoice = e.target.value;
+                        setTtsVoice(nextVoice);
+                        if (ttsStatus === 'playing') {
+                          void speakChronicle(latestChronicle, nextVoice);
+                        }
+                      }}
+                      aria-label="编年史朗读音色"
+                    >
+                      {TTS_VOICES.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {activeTtsItem?.kind === 'chronicle' && ttsStatus === 'playing' && (
+                    <span className="tts-status-tag playing">
+                      {autoRunning ? '[朗读中 · 播完推进下季]' : '[史官朗读中]'}
+                    </span>
+                  )}
+                  {activeTtsItem?.kind === 'secret_note' && (
+                    <span className="tts-status-tag playing">
+                      [正在朗读密信: {activeTtsItem.label}]
+                    </span>
+                  )}
+                  {ttsStatus === 'loading' && activeTtsItem?.kind === 'chronicle' && (
+                    <span className="tts-status-tag loading">[语音合成中]</span>
+                  )}
+                  {ttsStatus === 'error' && ttsError && (
+                    <span className="tts-status-tag error" title={ttsError}>
+                      [朗读异常]
+                    </span>
+                  )}
                 </div>
                 <div className="chronicle-text">{latestChronicle}</div>
               </section>
@@ -849,15 +1227,6 @@ export const App: React.FC = () => {
                     </span>
                   </div>
                 </div>
-                {selectedProv.kind === 'land' && !isViewingHistory && (
-                  <div className="divine-bar">
-                    <span className="muted-tag">天命干预：</span>
-                    <button type="button" className="btn-divine" disabled={stepping} onClick={() => void triggerIntervention('bumper_harvest', selectedProv.id)}>丰年</button>
-                    <button type="button" className="btn-divine" disabled={stepping} onClick={() => void triggerIntervention('drought_famine', selectedProv.id)}>大旱</button>
-                    <button type="button" className="btn-divine" disabled={stepping} onClick={() => void triggerIntervention('plague', selectedProv.id)}>灾疫</button>
-                    <button type="button" className="btn-divine" disabled={stepping} onClick={() => void triggerIntervention('bandits', selectedProv.id)}>流寇</button>
-                  </div>
-                )}
               </section>
             )}
 
@@ -879,9 +1248,11 @@ export const App: React.FC = () => {
                   return (
                     <div
                       key={n.id}
-                      className={`nation-item ${n.is_alive === false ? 'dead' : ''}`}
+                      className={`nation-item ${n.is_alive === false ? 'dead' : ''} ${selectedNationId === n.id ? 'selected' : ''}`}
                       onClick={() => {
-                        if (n.is_alive !== false) setSelectedProvId(n.capital_province_id);
+                        if (n.is_alive === false) return;
+                        setSelectedProvId(null);
+                        setSelectedNationId((prev) => (prev === n.id ? null : n.id));
                       }}
                     >
                       <PortraitBadge
@@ -966,21 +1337,42 @@ export const App: React.FC = () => {
           <div>
             <h2>国主决策实况</h2>
             <p className="subtitle">
-              {thinkingActor
-                ? `[推演中] ${thinkingActor.label}`
-                : decisionCards.length > 0
-                  ? `第 ${viewedSnap?.year ?? 1} 年${viewedSnap ? SEASON_CN[viewedSnap.season] : ''} · 共 ${decisionCards.length} 国决断`
-                  : '点击底栏「LLM 推演 1 季」实时观战'}
+              {activeTtsItem?.kind === 'secret_note'
+                ? `[密信朗读] ${activeTtsItem.label}${ttsQueueCount > 0 ? ` (+${ttsQueueCount}待播)` : ''}`
+                : thinkingActor
+                  ? `[推演中] ${thinkingActor.label}`
+                  : decisionCards.length > 0
+                    ? `第 ${viewedSnap?.year ?? 1} 年${viewedSnap ? SEASON_CN[viewedSnap.season] : ''} · 共 ${decisionCards.length} 国决断`
+                    : '点击底栏「LLM 推演 1 季」实时观战'}
             </p>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setRightPanelOpen((v) => !v)}
-            title={rightPanelOpen ? '收起决策流' : '展开决策流'}
-          >
-            {rightPanelOpen ? '»' : '«'}
-          </button>
+          <div className="right-header-actions">
+            {rightPanelOpen && (
+              <button
+                type="button"
+                className={`tts-mini-btn ${secretTtsEnabled ? 'enabled' : ''}`}
+                onClick={() => {
+                  setSecretTtsEnabled((prev) => {
+                    if (prev && activeTtsItem?.kind === 'secret_note') {
+                      stopTts();
+                    }
+                    return !prev;
+                  });
+                }}
+                title="国主密信实时朗读开关（按各国国主性别与人设分音色）"
+              >
+                {secretTtsEnabled ? '密信朗读:开' : '密信朗读:关'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setRightPanelOpen((v) => !v)}
+              title={rightPanelOpen ? '收起决策流' : '展开决策流'}
+            >
+              {rightPanelOpen ? '»' : '«'}
+            </button>
+          </div>
         </div>
 
         {rightPanelOpen && (
@@ -1054,12 +1446,39 @@ export const App: React.FC = () => {
                         </span>
                       </div>
                     )}
-                    {c.secret_note && (
-                      <div className="dec-line dec-secret">
-                        <span className="dec-tag tag-sec">密信</span>
-                        <span>致 {c.secret_note.to_name}：{c.secret_note.text}</span>
-                      </div>
-                    )}
+                    {c.secret_note && (() => {
+                      const isReadingThis =
+                        activeTtsItem?.kind === 'secret_note' &&
+                        activeTtsItem.nationId === c.nation_id;
+                      return (
+                        <div className={`dec-line dec-secret ${isReadingThis ? 'tts-reading' : ''}`}>
+                          <span className="dec-tag tag-sec">密信</span>
+                          <span className="dec-secret-body">
+                            致 {c.secret_note.to_name}：{c.secret_note.text}
+                          </span>
+                          <button
+                            type="button"
+                            className={`tts-mini-btn dec-secret-btn ${isReadingThis ? 'active' : ''}`}
+                            onClick={() => {
+                              if (isReadingThis) {
+                                stopTts();
+                              } else {
+                                speakSecretNote(
+                                  c.nation_id,
+                                  c.nation_name,
+                                  c.secret_note!.to_name,
+                                  c.secret_note!.text,
+                                  true,
+                                );
+                              }
+                            }}
+                            title={isReadingThis ? '停止朗读此密信' : '用该国主专属音色朗读此密信'}
+                          >
+                            {isReadingThis ? '停止' : '朗读'}
+                          </button>
+                        </div>
+                      );
+                    })()}
                     {c.memory && (
                       <div className="dec-mem">内心账本：{c.memory}</div>
                     )}
@@ -1078,10 +1497,15 @@ export const App: React.FC = () => {
             type="button"
             className={`btn-play ${autoRunning ? 'playing' : ''}`}
             disabled={!sim || loading}
-            onClick={() => setAutoRunning((v) => !v)}
-            title="自动循环推进季度，每季自动存档，直到某一国称霸或您点击暂停"
+            onClick={() => {
+              setAutoRunning((v) => {
+                if (v) stopTts();
+                return !v;
+              });
+            }}
+            title="自动循环推进季度，每季编年史朗读结束后自动进入下一季，直到称霸或点击暂停"
           >
-            {autoRunning ? '暂停推演' : '自动推演'}
+            {autoRunning ? (ttsBusy && !stepping ? '暂停（朗读中）' : '暂停推演') : '自动推演'}
           </button>
           <button
             type="button"

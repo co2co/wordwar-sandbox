@@ -9,6 +9,7 @@ interface MapCanvasProps {
   showLabels: boolean;
   showRoutes: boolean;
   selectedProvinceId: string | null;
+  selectedNationId: string | null;
   leftInset: number;
   rightInset: number;
   battles?: BattleRecord[];
@@ -21,6 +22,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   showLabels,
   showRoutes,
   selectedProvinceId,
+  selectedNationId,
   leftInset,
   rightInset,
   battles,
@@ -97,12 +99,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       showLabels,
       showRoutes,
       selectedProvinceId,
+      selectedNationId,
       hoveredProvinceId: hoveredId,
       zoom: transform.scale,
       battles,
     });
     ctx.restore();
-  }, [map, layer, showLabels, showRoutes, selectedProvinceId, hoveredId, transform, battles, assetVersion]);
+  }, [map, layer, showLabels, showRoutes, selectedProvinceId, selectedNationId, hoveredId, transform, battles, assetVersion]);
 
   const clientToMap = (clientX: number, clientY: number) => {
     const rect = containerRef.current!.getBoundingClientRect();

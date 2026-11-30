@@ -5,8 +5,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from ..cognitive.persona_memory import append_shared_memory
-from ..sim.engine import REGISTRY, SEASON_CN
+from ..sim.engine import REGISTRY
 from ..sim.llm_runner import iter_llm_quarter_events, run_llm_quarter
 from ..sim.schemas import (
     SimulationCreateRequest,
@@ -22,12 +21,6 @@ router = APIRouter(prefix="/api/sim", tags=["simulation"])
 class LLMStepRequest(BaseModel):
     include_chronicler: bool = True
     scenario_id: str = "default"
-
-
-class DivineInterventionRequest(BaseModel):
-    kind: str
-    province_id: str
-    note: str = ""
 
 
 def _to_summary(sess) -> SimulationSummary:
@@ -168,21 +161,6 @@ def get_turn_decisions(sim_id: str, turn: int) -> dict:
         "decisions": sess.decision_logs.get(turn, []),
         "chronicle": sess.chronicles.get(turn, ""),
     }
-
-
-@router.post("/{sim_id}/intervene")
-def post_divine_intervention(sim_id: str, req: DivineInterventionRequest) -> dict:
-    sess = REGISTRY.get(sim_id)
-    if not sess:
-        raise HTTPException(status_code=404, detail="Simulation not found")
-    try:
-        ev = sess.apply_divine_intervention(req.kind, req.province_id, req.note)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    season_label = f"第{ev.year}年{SEASON_CN[ev.season]}"
-    append_shared_memory(sess.sim_id, f"[{season_label}] {ev.text}")
-    REGISTRY.save_session(sess)
-    return {"summary": _to_summary(sess).model_dump(), "event": ev.model_dump()}
 
 
 @router.get("/{sim_id}/chronicle")

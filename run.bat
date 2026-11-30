@@ -20,12 +20,13 @@ if errorlevel 1 goto BUILD_FAIL
 popd
 
 :START_SERVER
-echo [Starting] Server URL: http://127.0.0.1:8000/
-echo [Tip] Keep local Strata LLM running on :8080. Press Ctrl+C to stop.
+echo [Starting] Local URL: http://127.0.0.1:8000/
+echo [Starting] LAN URL:   http://<LAN-IP>:8000/  (use this machine's IPv4 address)
+echo [Tip] Allow inbound TCP 8000 in Windows Firewall. Keep local Strata LLM on :8080. Press Ctrl+C to stop.
 echo.
 
 start "" /b cmd /c "ping -n 3 127.0.0.1 >nul & start http://127.0.0.1:8000/"
-python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
 echo.
 echo [Stopped] Server exited with code %errorlevel%.
 pause
