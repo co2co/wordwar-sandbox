@@ -1662,22 +1662,66 @@ body,
   line-height: 1.5;
 }
 
-/* === v1.6 ROTK Classical Scroll & Gilded UI Aesthetics === */
-.sidebar,
-.right-panel,
+/* === v1.6.1 ROTK Full Ink-Wash Scroll UI Textures & Classical Mounting === */
+.sidebar {
+  background-color: #f4ecda;
+  background-image: url('/assets/ui/panel_scroll_left.webp');
+  background-position: center bottom;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  border: 1.5px solid rgba(114, 86, 48, 0.52);
+  box-shadow:
+    0 10px 30px rgba(36, 26, 16, 0.26),
+    inset 0 0 0 1px rgba(210, 174, 108, 0.42),
+    inset 0 0 28px rgba(122, 94, 58, 0.12);
+}
+
+.right-panel {
+  background-color: #f4ecda;
+  background-image: url('/assets/ui/panel_scroll_right.webp');
+  background-position: center bottom;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  border: 1.5px solid rgba(114, 86, 48, 0.52);
+  box-shadow:
+    0 10px 30px rgba(36, 26, 16, 0.26),
+    inset 0 0 0 1px rgba(210, 174, 108, 0.42),
+    inset 0 0 28px rgba(122, 94, 58, 0.12);
+}
+
 .top-bar .tab-group,
 .top-bar .top-actions,
-.timeline-bar,
+.timeline-bar {
+  background-color: #f5eddc;
+  background-image: url('/assets/ui/bar_ink_horizontal.webp');
+  background-position: center center;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  border: 1.5px solid rgba(114, 86, 48, 0.50);
+  box-shadow:
+    0 8px 24px rgba(36, 26, 16, 0.24),
+    inset 0 0 0 1px rgba(210, 174, 108, 0.40),
+    inset 0 0 16px rgba(122, 94, 58, 0.10);
+}
+
 .modal-panel,
 .sys-menu-dropdown {
+  background-color: #f7f0e0;
   background-image:
-    linear-gradient(180deg, rgba(251, 245, 231, 0.94), rgba(242, 232, 209, 0.92)),
-    url('/assets/ui/parchment_tile.webp');
-  background-size: auto, 256px 256px;
-  border-color: rgba(142, 108, 58, 0.42);
+    linear-gradient(180deg, rgba(251, 246, 234, 0.62), rgba(246, 238, 220, 0.72)),
+    url('/assets/ui/card_paper_wash.webp');
+  background-position: center center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  border: 1.5px solid rgba(118, 90, 50, 0.52);
   box-shadow:
-    0 8px 26px rgba(42, 30, 18, 0.22),
-    inset 0 0 0 1px rgba(196, 158, 86, 0.30);
+    0 12px 32px rgba(34, 24, 14, 0.28),
+    inset 0 0 0 1px rgba(210, 174, 108, 0.40);
+}
+
+.sidebar-header {
+  background: linear-gradient(180deg, rgba(245, 236, 214, 0.55), rgba(245, 236, 214, 0.12));
+  border-bottom: 1px solid rgba(126, 98, 60, 0.30);
 }
 
 .sidebar-header h1,
@@ -1687,11 +1731,47 @@ body,
   letter-spacing: 0.03em;
 }
 
-.card {
-  border-color: rgba(142, 108, 58, 0.28);
+.card,
+.decision-card,
+.nation-item {
+  background-color: rgba(252, 248, 238, 0.72);
+  background-image:
+    linear-gradient(180deg, rgba(253, 249, 240, 0.52), rgba(248, 241, 224, 0.58)),
+    url('/assets/ui/card_paper_wash.webp');
+  background-position: right bottom;
+  background-size: cover;
+  background-repeat: no-repeat;
+  border-color: rgba(128, 98, 58, 0.30);
   box-shadow:
-    0 2px 6px rgba(56, 42, 24, 0.07),
-    inset 0 0 0 1px rgba(255, 250, 236, 0.55);
+    0 2px 8px rgba(56, 42, 24, 0.08),
+    inset 0 0 0 1px rgba(255, 251, 240, 0.58);
+}
+
+.nation-item:hover {
+  border-color: rgba(156, 61, 30, 0.48);
+  box-shadow:
+    0 4px 12px rgba(64, 42, 22, 0.14),
+    inset 0 0 0 1px rgba(218, 178, 106, 0.45);
+}
+
+.decision-empty {
+  background: rgba(252, 247, 235, 0.56);
+  border-color: rgba(126, 98, 60, 0.32);
+  backdrop-filter: blur(2px);
+}
+
+.zoom-controls button {
+  background-color: #f5eddc;
+  background-image: url('/assets/ui/card_paper_wash.webp');
+  background-size: cover;
+  border-color: rgba(114, 86, 48, 0.48);
+  box-shadow: 0 4px 12px rgba(36, 26, 16, 0.22);
+}
+
+.trait-monarch.negative {
+  background: rgba(164, 48, 34, 0.14);
+  color: #8c2418;
+  border: 1px solid rgba(164, 48, 34, 0.36);
 }
 
 /* ROTK-style Historical Major Event Scroll Banner */

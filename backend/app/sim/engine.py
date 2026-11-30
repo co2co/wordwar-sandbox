@@ -122,41 +122,121 @@ TERRAIN_DEF_BONUS = {
 }
 
 MONARCH_TRAITS_CATALOG: dict[str, dict[str, str]] = {
+    # --- 正面 / 中性特质 (7) ---
     "bellicose": {
         "name": "好战尚武",
         "desc": "进攻战力+10%，但每季国内动荡+1；偏爱主动出兵扩张",
+        "polarity": "positive",
     },
     "benevolent": {
         "name": "仁厚爱民",
         "desc": "每季国内动荡-2、控制力+1；重视休养生息与民生",
+        "polarity": "positive",
     },
     "suspicious": {
         "name": "生性多疑",
         "desc": "防备他国背刺，遇背刺动荡减半；对外盟约极度谨慎",
+        "polarity": "neutral",
     },
     "ambitious": {
         "name": "雄才大略",
         "desc": "钱粮产出+8%；志在一统天下，渴望吞并扩张",
+        "polarity": "positive",
     },
     "cautious": {
         "name": "老成持重",
         "desc": "守城战力+12%；不打无把握之仗，稳步守成",
+        "polarity": "positive",
     },
     "mercantile": {
         "name": "精于算计",
         "desc": "钱财收入+12%；擅长算经济账与筹码交换",
-    },
-    "treacherous": {
-        "name": "权谋善变",
-        "desc": "背刺爽约时自身动荡惩罚减半；为利益可随时翻脸",
+        "polarity": "positive",
     },
     "honorable": {
         "name": "重诺守信",
         "desc": "履约信誉恢复加倍、控制力+1；看重盟约与信用",
+        "polarity": "positive",
+    },
+    # --- 负面 / 暗黑戏剧张力特质 (9) ---
+    "treacherous": {
+        "name": "权谋善变",
+        "desc": "背刺爽约时自身动荡惩罚减半；为利益可随时翻脸捅刀",
+        "polarity": "negative",
+    },
+    "tyrannical": {
+        "name": "残暴不仁",
+        "desc": "苛政强征（每季全国动荡+3、麾下名将忠诚-2）；极易逼反名将与触发藩镇割据",
+        "polarity": "negative",
+    },
+    "extravagant": {
+        "name": "奢靡无度",
+        "desc": "大兴土木挥霍国库（每季赋税净损-15%）；财政吃紧时易铤而走险掠夺他国",
+        "polarity": "negative",
+    },
+    "paranoid_purger": {
+        "name": "猜忌功臣",
+        "desc": "兔死狗烹（麾下名将每季忠诚-3，极易被敌国重金挖角叛逃）",
+        "polarity": "negative",
+    },
+    "indecisive": {
+        "name": "优柔寡断",
+        "desc": "临阵迟疑（进攻战力-10%）；易错失战机或在盟友求援时爽约观望",
+        "polarity": "negative",
+    },
+    "reckless": {
+        "name": "穷兵黩武",
+        "desc": "孤注一掷（进攻+8%但守城-12%、每季动荡+2）；爱四面开战，极易打空家底崩盘",
+        "polarity": "negative",
+    },
+    "vengeful": {
+        "name": "睚眦必报",
+        "desc": "有仇必报（进攻战力+10%，每季动荡+1）；记恨宿敌不死不休，极难停战讲和",
+        "polarity": "negative",
+    },
+    "corrupt": {
+        "name": "宠信奸佞",
+        "desc": "朝纲败坏（每季控制力-2、赋税-12%）；盛极而衰的典型昏君，边疆极易失控",
+        "polarity": "negative",
+    },
+    "timid": {
+        "name": "怯懦畏战",
+        "desc": "软弱偏安（进攻战力-14%、守城+5%）；面对强敌易卑辞求和或割地退让",
+        "polarity": "negative",
     },
 }
 
 _MONARCH_TRAIT_IDS: list[str] = list(MONARCH_TRAITS_CATALOG.keys())
+_POSITIVE_TRAIT_IDS: list[str] = [k for k, v in MONARCH_TRAITS_CATALOG.items() if v.get("polarity") != "negative"]
+_NEGATIVE_TRAIT_IDS: list[str] = [k for k, v in MONARCH_TRAITS_CATALOG.items() if v.get("polarity") == "negative"]
+_INCOMPATIBLE_TRAIT_PAIRS: set[frozenset[str]] = {
+    frozenset({"benevolent", "tyrannical"}),
+    frozenset({"honorable", "treacherous"}),
+    frozenset({"bellicose", "timid"}),
+    frozenset({"reckless", "cautious"}),
+    frozenset({"reckless", "timid"}),
+    frozenset({"mercantile", "extravagant"}),
+    frozenset({"benevolent", "paranoid_purger"}),
+}
+
+
+def _pick_monarch_traits(rng: np.random.Generator) -> list[str]:
+    """立体抽签：55% 一正一负（最具历史人物张力）、25% 双负面（暴君/昏君危机）、20% 双正面（明君），并避开逻辑矛盾组合。"""
+    roll = float(rng.random())
+    if roll < 0.55:
+        pools = (_POSITIVE_TRAIT_IDS, _NEGATIVE_TRAIT_IDS)
+    elif roll < 0.80:
+        pools = (_NEGATIVE_TRAIT_IDS, _NEGATIVE_TRAIT_IDS)
+    else:
+        pools = (_POSITIVE_TRAIT_IDS, _POSITIVE_TRAIT_IDS)
+
+    for _ in range(24):
+        t1 = str(pools[0][int(rng.integers(0, len(pools[0])))])
+        t2 = str(pools[1][int(rng.integers(0, len(pools[1])))])
+        if t1 != t2 and frozenset({t1, t2}) not in _INCOMPATIBLE_TRAIT_PAIRS:
+            return [t1, t2]
+    picked = rng.choice(_MONARCH_TRAIT_IDS, size=2, replace=False)
+    return [str(t) for t in picked]
 
 _INITIAL_MONARCH_PRESETS: dict[str, dict] = {
     "nation_1": {"surname": "萧", "first": "明", "traits": ["benevolent", "cautious"], "age": 42},
@@ -245,8 +325,7 @@ def create_initial_monarch(nation_id: str, seed: int) -> MonarchProfile:
     else:
         name = f"赵{_SUCCESSOR_GIVEN_POOL[int(rng.integers(0, len(_SUCCESSOR_GIVEN_POOL)))]}"
         age = int(rng.integers(28, 48))
-    picked = rng.choice(_MONARCH_TRAIT_IDS, size=2, replace=False)
-    traits = [str(t) for t in picked]
+    traits = _pick_monarch_traits(rng)
     lifespan = int(rng.integers(max(age + 8, 56), 74))
     return MonarchProfile(name=name, generation=1, age=age, lifespan=lifespan, traits=traits)
 
@@ -261,13 +340,12 @@ def create_successor_monarch(nation_id: str, prev: MonarchProfile | None, rng: n
     new_gen = (prev.generation if prev else 1) + 1
     new_age = int(rng.integers(19, 34))
     new_lifespan = int(rng.integers(56, 75))
-    picked = rng.choice(_MONARCH_TRAIT_IDS, size=2, replace=False)
     return MonarchProfile(
         name=f"{surname}{given}",
         generation=new_gen,
         age=new_age,
         lifespan=new_lifespan,
-        traits=[str(t) for t in picked],
+        traits=_pick_monarch_traits(rng),
     )
 
 
@@ -1241,6 +1319,12 @@ class SimulationSession:
             trait_set = set(n.monarch.traits) if n.monarch else set()
             active_strats = [h for h in heroes if h.status == "active" and h.nation_id == n.id and h.role == "strategist"]
             strat_bonus = max(((h.wit - 60) * 0.0025 for h in active_strats), default=0.0)
+            # 负面君主特质对麾下名将忠诚的侵蚀（逼反名将 / 兔死狗烹）
+            if "tyrannical" in trait_set or "paranoid_purger" in trait_set:
+                loy_drop = (2 if "tyrannical" in trait_set else 0) + (3 if "paranoid_purger" in trait_set else 0)
+                for h in heroes:
+                    if h.status == "active" and h.nation_id == n.id:
+                        h.loyalty = max(20, h.loyalty - loy_drop)
             prev_treasury = n.treasury
             prev_food = n.food
 
@@ -1267,6 +1351,17 @@ class SimulationSession:
                     pd.unrest = min(95, pd.unrest + 1)
                 if "honorable" in trait_set:
                     pd.control = min(98, pd.control + 1)
+                if "tyrannical" in trait_set:
+                    pd.unrest = min(95, pd.unrest + 3)
+                if "extravagant" in trait_set:
+                    g_y *= 0.85
+                if "reckless" in trait_set:
+                    pd.unrest = min(95, pd.unrest + 2)
+                if "vengeful" in trait_set:
+                    pd.unrest = min(95, pd.unrest + 1)
+                if "corrupt" in trait_set:
+                    g_y *= 0.88
+                    pd.control = max(12, pd.control - 2)
                 if ps.is_port:
                     g_y *= trade_mult
                     if "maritime_trade" in law_set:
@@ -1433,6 +1528,14 @@ class SimulationSession:
                     atk_mult += max(0.04, (atk_gen.valor - 60) * 0.004)
                 if "bellicose" in atk_traits:
                     atk_mult += 0.10
+                if "reckless" in atk_traits:
+                    atk_mult += 0.08
+                if "vengeful" in atk_traits:
+                    atk_mult += 0.10
+                if "indecisive" in atk_traits:
+                    atk_mult -= 0.10
+                if "timid" in atk_traits:
+                    atk_mult -= 0.14
                 if "elite_army" in atk_laws:
                     atk_mult += 0.15
                 if "armory" in atk_blds:
@@ -1460,6 +1563,10 @@ class SimulationSession:
                     def_mult += max(0.04, (def_gen.valor - 60) * 0.0035)
                 if "cautious" in def_traits:
                     def_mult += 0.12
+                if "reckless" in def_traits:
+                    def_mult -= 0.12
+                if "timid" in def_traits:
+                    def_mult += 0.05
                 if dst_p.is_capital:
                     def_mult += 0.20
                 if next_season == "winter":

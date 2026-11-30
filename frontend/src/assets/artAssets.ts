@@ -39,6 +39,7 @@ const avatarImages = new Map<string, HTMLImageElement>();
 const uiImages = new Map<UiAssetKey, HTMLImageElement>();
 const spriteImages = new Map<SpriteAssetKey, HTMLImageElement>();
 const sceneImages = new Map<SceneAssetKey, HTMLImageElement>();
+let worldMapImage: HTMLImageElement | null = null;
 const requestedUrls = new Set<string>();
 const listeners = new Set<() => void>();
 
@@ -115,6 +116,9 @@ function bootCoreAssets() {
   }
 
   loadAsync('/assets/avatars/chronicler.webp', (img) => avatarImages.set('chronicler', img));
+  loadAsync('/assets/maps/east_asia_ink_v1.webp', (img) => {
+    worldMapImage = img;
+  });
 }
 
 export function ensureAvatarPreloaded(entityIds: string[]) {
@@ -147,6 +151,10 @@ export function getSpriteImage(key: SpriteAssetKey): HTMLImageElement | undefine
 
 export function getSceneImage(key: SceneAssetKey): HTMLImageElement | undefined {
   return sceneImages.get(key);
+}
+
+export function getWorldMapImage(): HTMLImageElement | null {
+  return worldMapImage;
 }
 
 export function getAvatarUrl(entityId: string): string {

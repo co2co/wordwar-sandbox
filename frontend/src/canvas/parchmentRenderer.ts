@@ -1,4 +1,4 @@
-import { getAvatarImage, getSpriteImage, getUiImage, type SpriteAssetKey } from '../assets/artAssets';
+import { getAvatarImage, getSpriteImage, getUiImage, getWorldMapImage, type SpriteAssetKey } from '../assets/artAssets';
 import type { BattleRecord, LayerMode, MapGraph, Nation, Province, TerrainType } from '../types/map';
 
 const TERRAIN_COLORS: Record<TerrainType, string> = {
@@ -448,170 +448,249 @@ export function renderParchmentMap(
   const { width, height } = map;
   const nationMap = new Map<string, Nation>(map.nations.map((n) => [n.id, n]));
   const provMap = new Map<string, Province>(map.provinces.map((p) => [p.id, p]));
+  const worldMapImg = getWorldMapImage();
 
-  // 1. Ocean parchment background + seamless antique sea chart texture overlay
-  const oceanGrad = ctx.createRadialGradient(
-    width * 0.68,
-    height * 0.5,
-    120,
-    width * 0.5,
-    height * 0.5,
-    width * 0.85,
-  );
-  oceanGrad.addColorStop(0, '#c0ceca');
-  oceanGrad.addColorStop(1, '#a6b7b2');
-  ctx.fillStyle = oceanGrad;
-  ctx.fillRect(0, 0, width, height);
+  if (worldMapImg) {
+    // === 真水墨古舆图模式（三层渲染：水墨画卷底层 + 轻薄淡彩势力晕染与外疆界中层 + 军政要素顶层） ===
+    // 1. 底层：完整铺开 ComfyUI 精绘东亚青绿淡墨古舆图（彻底盖住程序网格与多边形海岸）
+    ctx.drawImage(worldMapImg, 0, 0, width, height);
 
-  const oceanTile = getUiImage('ocean_tile');
-  if (oceanTile) {
-    const pat = ctx.createPattern(oceanTile, 'repeat');
-    if (pat) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'multiply';
-      ctx.globalAlpha = 0.28;
-      ctx.fillStyle = pat;
-      ctx.fillRect(0, 0, width, height);
-      ctx.restore();
+    // 2. 中层 A：轻薄势力淡彩 / 热力晕染（multiply 融合，透出底下连绵山川、松林与大河）
+    for (const prov of map.provinces) {
+      if (prov.kind !== 'land' || prov.rings.length === 0) continue;
+      let fill = 'transparent';
+      if (opts.layer === 'political') {
+        if (prov.owner_id) {
+          const n = nationMap.get(prov.owner_id);
+          if (n) fill = hexToRgba(n.color, 0.34);
+        }
+      } else if (opts.layer === 'terrain') {
+        // 地形图层下直接展现纯净原画水墨山川
+        fill = 'transparent';
+      } else {
+        fill = getProvinceFill(prov, opts.layer, nationMap);
+      }
+
+      if (fill !== 'transparent') {
+        ctx.save();
+        ctx.beginPath();
+        for (const ring of prov.rings) {
+          traceRing(ctx, ring);
+        }
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 仅当用户主动开启「路网/网格」开关时，淡淡显出内部省界虚线；平时彻底隐藏网格
+      if (opts.showRoutes) {
+        ctx.save();
+        ctx.beginPath();
+        for (const ring of prov.rings) {
+          traceRing(ctx, ring);
+        }
+        ctx.strokeStyle = 'rgba(74, 58, 42, 0.26)';
+        ctx.lineWidth = 0.95;
+        ctx.setLineDash([4, 4]);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
-  }
 
-  // Subtle cartographic sea graticule
-  ctx.save();
-  ctx.strokeStyle = 'rgba(65, 86, 84, 0.11)';
-  ctx.lineWidth = 1;
-  for (let gx = 160; gx < width; gx += 160) {
-    ctx.beginPath();
-    ctx.moveTo(gx, 0);
-    ctx.lineTo(gx, height);
-    ctx.stroke();
-  }
-  for (let gy = 160; gy < height; gy += 160) {
-    ctx.beginPath();
-    ctx.moveTo(0, gy);
-    ctx.lineTo(width, gy);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 2. Concentric coastline water ripples (crisp Civ-Atlas style contour rings)
-  const rippleSpecs: [number, string][] = [
-    [32, 'rgba(84, 108, 104, 0.14)'],
-    [22, 'rgba(84, 108, 104, 0.22)'],
-    [13, 'rgba(76, 98, 94, 0.30)'],
-    [6, 'rgba(66, 86, 82, 0.38)'],
-  ];
-  ctx.save();
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  for (const [lw, color] of rippleSpecs) {
-    ctx.beginPath();
-    for (const loop of map.coastline_loops) {
-      traceRing(ctx, loop);
+    // 2b. 中层 B：各国柔和外围疆界墨线（只勾勒国家外轮廓，不切割内部山水）
+    if (opts.layer === 'political') {
+      for (const nation of map.nations) {
+        if (nation.is_alive === false || nation.province_count <= 0) continue;
+        const nProvs = map.provinces.filter(
+          (p) => p.kind === 'land' && p.owner_id === nation.id && p.rings.length > 0,
+        );
+        if (nProvs.length === 0) continue;
+        const outerSegs = extractOuterBoundarySegments(nProvs);
+        if (outerSegs.length === 0) continue;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (const [x1, y1, x2, y2] of outerSegs) {
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+        }
+        ctx.strokeStyle = 'rgba(248, 240, 218, 0.42)';
+        ctx.lineWidth = 4.2;
+        ctx.stroke();
+        ctx.strokeStyle = hexToRgba(nation.color, 0.78);
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+        ctx.restore();
+      }
     }
-    ctx.strokeStyle = color;
-    ctx.lineWidth = lw;
-    ctx.stroke();
-  }
-  ctx.restore();
+  } else {
+    // === 回退模式：程序化羊皮古卷渲染（当水墨底图尚未加载就绪或缺失时自动接管） ===
+    // 1. Ocean parchment background + seamless antique sea chart texture overlay
+    const oceanGrad = ctx.createRadialGradient(
+      width * 0.68,
+      height * 0.5,
+      120,
+      width * 0.5,
+      height * 0.5,
+      width * 0.85,
+    );
+    oceanGrad.addColorStop(0, '#c0ceca');
+    oceanGrad.addColorStop(1, '#a6b7b2');
+    ctx.fillStyle = oceanGrad;
+    ctx.fillRect(0, 0, width, height);
 
-  // 3. Base warm parchment landmass
-  ctx.save();
-  ctx.beginPath();
-  for (const loop of map.coastline_loops) {
-    traceRing(ctx, loop);
-  }
-  const landGrad = ctx.createLinearGradient(0, 0, width, height);
-  landGrad.addColorStop(0, '#e5dcc1');
-  landGrad.addColorStop(0.5, '#dfd4b5');
-  landGrad.addColorStop(1, '#d7caa6');
-  ctx.fillStyle = landGrad;
-  ctx.fill();
-  ctx.restore();
+    const oceanTile = getUiImage('ocean_tile');
+    if (oceanTile) {
+      const pat = ctx.createPattern(oceanTile, 'repeat');
+      if (pat) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.globalAlpha = 0.28;
+        ctx.fillStyle = pat;
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      }
+    }
 
-  // 4. Province thematic fills & internal dashed borders
-  for (const prov of map.provinces) {
-    if (prov.kind !== 'land' || prov.rings.length === 0) continue;
+    // Subtle cartographic sea graticule
     ctx.save();
-    ctx.beginPath();
-    for (const ring of prov.rings) {
-      traceRing(ctx, ring);
+    ctx.strokeStyle = 'rgba(65, 86, 84, 0.11)';
+    ctx.lineWidth = 1;
+    for (let gx = 160; gx < width; gx += 160) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, height);
+      ctx.stroke();
     }
-    ctx.fillStyle = getProvinceFill(prov, opts.layer, nationMap);
-    ctx.fill();
-
-    ctx.strokeStyle = 'rgba(74, 58, 42, 0.34)';
-    ctx.lineWidth = 1.1;
-    ctx.setLineDash([4, 4]);
-    ctx.stroke();
+    for (let gy = 160; gy < height; gy += 160) {
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(width, gy);
+      ctx.stroke();
+    }
     ctx.restore();
-  }
 
-  // 4b. Seamless parchment fiber texture multiplied over landmass so colors soak into paper
-  const parchmentTile = getUiImage('parchment_tile');
-  if (parchmentTile) {
-    const landPat = ctx.createPattern(parchmentTile, 'repeat');
-    if (landPat) {
-      ctx.save();
+    // 2. Concentric coastline water ripples (crisp Civ-Atlas style contour rings)
+    const rippleSpecs: [number, string][] = [
+      [32, 'rgba(84, 108, 104, 0.14)'],
+      [22, 'rgba(84, 108, 104, 0.22)'],
+      [13, 'rgba(76, 98, 94, 0.30)'],
+      [6, 'rgba(66, 86, 82, 0.38)'],
+    ];
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (const [lw, color] of rippleSpecs) {
       ctx.beginPath();
       for (const loop of map.coastline_loops) {
         traceRing(ctx, loop);
       }
-      ctx.clip();
-      ctx.globalCompositeOperation = 'multiply';
-      ctx.globalAlpha = 0.34;
-      ctx.fillStyle = landPat;
-      ctx.fillRect(0, 0, width, height);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lw;
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 3. Base warm parchment landmass
+    ctx.save();
+    ctx.beginPath();
+    for (const loop of map.coastline_loops) {
+      traceRing(ctx, loop);
+    }
+    const landGrad = ctx.createLinearGradient(0, 0, width, height);
+    landGrad.addColorStop(0, '#e5dcc1');
+    landGrad.addColorStop(0.5, '#dfd4b5');
+    landGrad.addColorStop(1, '#d7caa6');
+    ctx.fillStyle = landGrad;
+    ctx.fill();
+    ctx.restore();
+
+    // 4. Province thematic fills & internal dashed borders
+    for (const prov of map.provinces) {
+      if (prov.kind !== 'land' || prov.rings.length === 0) continue;
+      ctx.save();
+      ctx.beginPath();
+      for (const ring of prov.rings) {
+        traceRing(ctx, ring);
+      }
+      ctx.fillStyle = getProvinceFill(prov, opts.layer, nationMap);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(74, 58, 42, 0.34)';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([4, 4]);
+      ctx.stroke();
       ctx.restore();
     }
-  }
 
-  // 5. Crisp dark ink coastlines
-  ctx.save();
-  ctx.beginPath();
-  for (const loop of map.coastline_loops) {
-    traceRing(ctx, loop);
-  }
-  ctx.strokeStyle = '#3b2f24';
-  ctx.lineWidth = 2.4;
-  ctx.lineJoin = 'round';
-  ctx.stroke();
-  ctx.restore();
-
-  // 6. Winding rivers
-  ctx.save();
-  ctx.strokeStyle = '#5a829c';
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (const river of map.rivers) {
-    if (river.length < 2) continue;
-    ctx.beginPath();
-    ctx.moveTo(river[0][0], river[0][1]);
-    for (let i = 1; i < river.length - 1; i++) {
-      const mx = (river[i][0] + river[i + 1][0]) * 0.5;
-      const my = (river[i][1] + river[i + 1][1]) * 0.5;
-      ctx.quadraticCurveTo(river[i][0], river[i][1], mx, my);
+    // 4b. Seamless parchment fiber texture multiplied over landmass so colors soak into paper
+    const parchmentTile = getUiImage('parchment_tile');
+    if (parchmentTile) {
+      const landPat = ctx.createPattern(parchmentTile, 'repeat');
+      if (landPat) {
+        ctx.save();
+        ctx.beginPath();
+        for (const loop of map.coastline_loops) {
+          traceRing(ctx, loop);
+        }
+        ctx.clip();
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.globalAlpha = 0.34;
+        ctx.fillStyle = landPat;
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      }
     }
-    const last = river[river.length - 1];
-    ctx.lineTo(last[0], last[1]);
-    ctx.lineWidth = 2.3;
-    ctx.stroke();
-  }
-  ctx.restore();
 
-  // 7. Hand-drawn forest clusters, mountain peaks, and steppe/desert ink vignettes
-  for (const f of map.forest_clusters) {
-    drawForestCluster(ctx, f.x, f.y, f.radius);
-  }
-  for (const m of map.mountain_peaks) {
-    drawMountain(ctx, m.x, m.y, m.size);
-  }
-  for (const prov of map.provinces) {
-    if (prov.kind !== 'land' || prov.landmark) continue;
-    if (prov.terrain === 'desert') {
-      drawInkSprite(ctx, 'terrain_desert', prov.center[0], prov.center[1] - 4, 44, 0.78);
-    } else if (prov.terrain === 'steppe') {
-      drawInkSprite(ctx, 'terrain_steppe', prov.center[0], prov.center[1] - 4, 42, 0.76);
+    // 5. Crisp dark ink coastlines
+    ctx.save();
+    ctx.beginPath();
+    for (const loop of map.coastline_loops) {
+      traceRing(ctx, loop);
+    }
+    ctx.strokeStyle = '#3b2f24';
+    ctx.lineWidth = 2.4;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.restore();
+
+    // 6. Winding rivers
+    ctx.save();
+    ctx.strokeStyle = '#5a829c';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const river of map.rivers) {
+      if (river.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(river[0][0], river[0][1]);
+      for (let i = 1; i < river.length - 1; i++) {
+        const mx = (river[i][0] + river[i + 1][0]) * 0.5;
+        const my = (river[i][1] + river[i + 1][1]) * 0.5;
+        ctx.quadraticCurveTo(river[i][0], river[i][1], mx, my);
+      }
+      const last = river[river.length - 1];
+      ctx.lineTo(last[0], last[1]);
+      ctx.lineWidth = 2.3;
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 7. Hand-drawn forest clusters, mountain peaks, and steppe/desert ink vignettes
+    for (const f of map.forest_clusters) {
+      drawForestCluster(ctx, f.x, f.y, f.radius);
+    }
+    for (const m of map.mountain_peaks) {
+      drawMountain(ctx, m.x, m.y, m.size);
+    }
+    for (const prov of map.provinces) {
+      if (prov.kind !== 'land' || prov.landmark) continue;
+      if (prov.terrain === 'desert') {
+        drawInkSprite(ctx, 'terrain_desert', prov.center[0], prov.center[1] - 4, 44, 0.78);
+      } else if (prov.terrain === 'steppe') {
+        drawInkSprite(ctx, 'terrain_steppe', prov.center[0], prov.center[1] - 4, 42, 0.76);
+      }
     }
   }
 
@@ -708,6 +787,35 @@ export function renderParchmentMap(
       ctx.lineWidth = 2.8;
       ctx.stroke();
       ctx.restore();
+
+      // 按需显路：当全局路网关闭时，悬停/选中某郡仅浮现与该郡直接相连的战路
+      if (!opts.showRoutes) {
+        ctx.save();
+        for (const edge of map.edges) {
+          if (edge.source !== activeProv.id && edge.target !== activeProv.id) continue;
+          const a = provMap.get(edge.source);
+          const b = provMap.get(edge.target);
+          if (!a || !b) continue;
+          ctx.beginPath();
+          ctx.moveTo(a.center[0], a.center[1]);
+          ctx.lineTo(b.center[0], b.center[1]);
+          if (edge.kind === 'sea' || edge.kind === 'port') {
+            ctx.strokeStyle = 'rgba(34, 96, 128, 0.62)';
+            ctx.lineWidth = 1.8;
+            ctx.setLineDash([6, 5]);
+          } else if (edge.kind === 'mountain_pass') {
+            ctx.strokeStyle = 'rgba(168, 52, 34, 0.82)';
+            ctx.lineWidth = 2.4;
+            ctx.setLineDash([4, 3]);
+          } else {
+            ctx.strokeStyle = 'rgba(104, 72, 42, 0.56)';
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([5, 4]);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
   }
 

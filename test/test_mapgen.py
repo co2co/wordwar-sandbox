@@ -123,3 +123,28 @@ def test_isolated_enclave_supply_cutoff_penalty():
     assert enclave.unrest > 15
     assert any("【后路断绝】" in ev.text for ev in snap1.events)
 
+
+def test_nation_positions_truly_randomize_across_seeds():
+    """Different seeds should genuinely shuffle nation spawn regions (not pin Jing to center / Ze to south)."""
+    n1_caps = set()
+    n4_caps = set()
+    n1_xs = []
+    n4_ys = []
+    for s in (1001, 2002, 3003, 4004, 5005):
+        m = generate_map(seed=s, nation_count=7)
+        prov_by_id = {p.id: p for p in m.provinces}
+        n1 = next(n for n in m.nations if n.id == "nation_1")
+        n4 = next(n for n in m.nations if n.id == "nation_4")
+        c1 = prov_by_id[n1.capital_province_id]
+        c4 = prov_by_id[n4.capital_province_id]
+        n1_caps.add(c1.name)
+        n4_caps.add(c4.name)
+        n1_xs.append(c1.center[0] / m.width)
+        n4_ys.append(c4.center[1] / m.height)
+
+    assert len(n1_caps) >= 3
+    assert len(n4_caps) >= 3
+    assert max(n1_xs) - min(n1_xs) >= 0.20
+    assert max(n4_ys) - min(n4_ys) >= 0.20
+
+

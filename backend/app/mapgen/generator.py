@@ -1044,24 +1044,32 @@ def _generate_single_attempt(
     assign_resources("salt", [p for p in land_provs if p.is_port], 2)
     assign_resources("timber", [p for p in land_provs if p.terrain in ("forest", "island")], 2)
 
-    # 9. Asymmetric Nation Placement across East-Asian grand regions
-    role_anchors = [
-        (0.50, 0.45, "mainland", 6),    # 景: Central Plains (中原强国)
-        (0.45, 0.16, "mainland", 6),    # 渊: Northern Mongolia Steppe (漠北铁骑强国)
-        (0.28, 0.56, "mainland", 5),    # 岐: Southwest Sichuan/Qinling Mountains (巴蜀山地军国)
-        (0.48, 0.72, "mainland", 5),    # 泽: Jiangnan / Lingnan / Vietnam South (江南岭南水泽)
-        (0.73, 0.34, "mainland", 5),    # 澜: Liaodong & Korean Peninsula East Trade (半岛商贸强国)
-        (0.89, 0.36, "main_island", 5), # 蓬: Japanese Archipelago (东海海权岛国)
-        (0.60, 0.28, "mainland", 3),    # 岚: North China / Bohai buffer (燕云缓冲小国)
-        (0.14, 0.32, "mainland", 3),    # 朔: Western Regions / Xinjiang Desert (西域边陲小邦)
+    # 9. Truly Randomized Asymmetric Nation Placement across East-Asian grand regions
+    # 8 well-spaced regional spawn slots, shuffled per seed so every nation spawns in genuinely different regions!
+    region_slots = [
+        (0.50, 0.45, "mainland"),    # Central Plains (中原)
+        (0.45, 0.16, "mainland"),    # Northern Steppe (漠北)
+        (0.28, 0.56, "mainland"),    # Southwest Mountains (巴蜀/藏东)
+        (0.48, 0.72, "mainland"),    # Lingnan / South (江南岭南)
+        (0.73, 0.34, "mainland"),    # Liaodong & Korea (辽东半岛)
+        (0.89, 0.36, "main_island"), # Japanese Archipelago (东海群岛)
+        (0.60, 0.28, "mainland"),    # North China / Bohai (燕云华北)
+        (0.14, 0.32, "mainland"),    # Western Regions (西域大漠)
     ]
+    slot_indices = [int(i) for i in rng.permutation(len(region_slots))]
+    tier_target_size = {"strong": 6, "medium": 5, "weak": 3}
 
     selected_presets = NATION_PRESETS[:nation_count]
     used_provs: set[str] = set()
     nations: list[Nation] = []
 
     for idx, preset in enumerate(selected_presets):
-        ax, ay, reg_pref, target_size = role_anchors[idx]
+        base_ax, base_ay, reg_pref = region_slots[slot_indices[idx]]
+        # Add organic per-seed jitter so even the same region spawns different capitals
+        ax = min(0.95, max(0.05, base_ax + float(rng.uniform(-0.045, 0.045))))
+        ay = min(0.92, max(0.08, base_ay + float(rng.uniform(-0.045, 0.045))))
+        target_size = tier_target_size.get(preset["tier"], 4)
+
         pool = main_island_provs if (reg_pref == "main_island" and main_island_provs) else mainland_provs
         avail = [p for p in pool if p.id not in used_provs]
         if not avail:
@@ -1082,7 +1090,10 @@ def _generate_single_attempt(
                 for nb in curr_p.neighbors
                 if nb not in used_provs and prov_meta_region.get(nb) == prov_meta_region.get(cap.id)
             ]
-            cand_nbs.sort(key=lambda p: math.hypot(p.center[0] - cap.center[0], p.center[1] - cap.center[1]))
+            cand_nbs.sort(
+                key=lambda p: math.hypot(p.center[0] - cap.center[0], p.center[1] - cap.center[1])
+                * float(rng.uniform(0.85, 1.18))
+            )
             for nb_p in cand_nbs:
                 if len(owned) >= target_size:
                     break

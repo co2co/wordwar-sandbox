@@ -16,7 +16,7 @@ from .api.tts_routes import router as tts_router
 
 app = FastAPI(
     title="沧澜域 · LLM 国战沙盘推演 API",
-    version="1.6.0",
+    version="1.6.1",
 )
 
 app.add_middleware(
