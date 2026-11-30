@@ -49,6 +49,7 @@ class HeroRecord(BaseModel):
     loyalty: int = 85
     status: HeroStatus = "active"
     wins: int = 0
+    captured_turns: int = 0
 
 
 class PrisonerDecision(BaseModel):

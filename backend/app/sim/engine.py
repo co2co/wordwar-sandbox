@@ -1005,6 +1005,7 @@ class SimulationSession:
                             target_h.nation_id = nid
                             target_h.captor_id = None
                             target_h.status = "active"
+                            target_h.captured_turns = 0
                             target_h.loyalty = 74
                             events.append(SimEvent(
                                 turn=next_turn, year=next_year, season=next_season, kind="hero",
@@ -1012,15 +1013,17 @@ class SimulationSession:
                                 nation_ids=[x for x in [nid, orig_nat.id if orig_nat else None] if x], major=True,
                             ))
                         else:
-                            target_h.loyalty = max(15, target_h.loyalty - 8)
+                            if target_h.loyalty > 35:
+                                target_h.loyalty = max(35, target_h.loyalty - 4)
                             events.append(SimEvent(
                                 turn=next_turn, year=next_year, season=next_season, kind="hero",
-                                text=f"{actor.name}劝降俘虏{target_h.name}未果，但对方心志已有所动摇。",
+                                text=f"{actor.name}劝降俘虏{target_h.name}遭到拒绝，对方仍心怀故主。",
                                 nation_ids=[nid], major=False,
                             ))
                     elif pa.action == "execute":
                         target_h.status = "dead"
                         target_h.captor_id = None
+                        target_h.captured_turns = 0
                         actor.reputation = max(0, actor.reputation - 5)
                         for pid, pd in provs.items():
                             if pd.owner_id == nid:
@@ -1035,6 +1038,7 @@ class SimulationSession:
                         actor.treasury += RANSOM_FEE
                         target_h.status = "active"
                         target_h.captor_id = None
+                        target_h.captured_turns = 0
                         target_h.loyalty = min(98, target_h.loyalty + 10)
                         events.append(SimEvent(
                             turn=next_turn, year=next_year, season=next_season, kind="hero",
@@ -1440,6 +1444,7 @@ class SimulationSession:
                         elif roll < 0.28:
                             def_gen.status = "captured"
                             def_gen.captor_id = nid
+                            def_gen.captured_turns = 0
                             events.append(SimEvent(
                                 turn=next_turn, year=next_year, season=next_season, kind="hero",
                                 text=f"【生擒名将】{old_owner_name}{def_gen.title}{def_gen.name}在{dst_static.name}之战中被{attacker.name}生擒活捉，押入大牢！",
@@ -1458,6 +1463,7 @@ class SimulationSession:
                         if roll < 0.14:
                             atk_gen.status = "captured"
                             atk_gen.captor_id = def_id
+                            atk_gen.captured_turns = 0
                             def_name = nation_map[def_id].name if def_id in nation_map else def_id
                             events.append(SimEvent(
                                 turn=next_turn, year=next_year, season=next_season, kind="hero",
@@ -1647,6 +1653,56 @@ class SimulationSession:
                 round(sum(self.prov_static[pid].center[0] for pid in owned) / len(owned), 1),
                 round(sum(self.prov_static[pid].center[1] for pid in owned) / len(owned), 1),
             ]
+
+        # 6.4 Prisoner Escape Over Time (ROTK-style jailbreak: prevents infinite grind-to-100% recruit)
+        for h in heroes:
+            if h.status != "captured":
+                continue
+            captor = nation_map.get(h.captor_id) if h.captor_id else None
+            orig = nation_map.get(h.nation_id)
+            # If captor was eliminated, prisoner automatically breaks free
+            if captor is None or not captor.is_alive:
+                h.captor_id = None
+                h.captured_turns = 0
+                if orig and orig.is_alive:
+                    h.status = "active"
+                    h.loyalty = min(98, h.loyalty + 8)
+                else:
+                    h.status = "dead"
+                continue
+
+            h.captured_turns += 1
+            escape_p = 0.08 + h.captured_turns * 0.12 + max(0.0, (h.loyalty - 50) * 0.005)
+            if captor.control < 60:
+                escape_p += 0.15
+            if "iron_rule" in captor.laws:
+                escape_p -= 0.08
+            if orig is None or not orig.is_alive:
+                escape_p *= 0.55
+
+            if h.captured_turns >= 5 or rng.random() < max(0.08, min(0.92, escape_p)):
+                turns_held = h.captured_turns
+                captor_name = captor.name
+                h.captor_id = None
+                h.captured_turns = 0
+                if orig and orig.is_alive:
+                    h.status = "active"
+                    h.loyalty = min(98, h.loyalty + 8)
+                    events.append(SimEvent(
+                        turn=next_turn, year=next_year, season=next_season, kind="hero",
+                        text=(
+                            f"【千里走单骑】{orig.name}{h.title}{h.name}被{captor_name}关押 {turns_held} 季后伺机越狱脱逃，"
+                            f"星夜奔回故主帐下，忠心更坚！"
+                        ),
+                        nation_ids=[orig.id, captor.id], major=True,
+                    ))
+                else:
+                    h.status = "dead"
+                    events.append(SimEvent(
+                        turn=next_turn, year=next_year, season=next_season, kind="hero",
+                        text=f"【挂印隐退】亡国名臣{h.name}趁夜逃出{captor_name}大牢，从此隐姓埋名、淡出乱世。",
+                        nation_ids=[captor.id], major=True,
+                    ))
 
         # 6.6 Empire Schism / Regional Secession (breaks late-game snowballing when unstable)
         schism_happened = False
