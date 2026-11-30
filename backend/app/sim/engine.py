@@ -18,10 +18,12 @@ from .schemas import (
     AttackOrder,
     BattleRecord,
     DiplomaticAction,
+    HeroRecord,
     MonarchProfile,
     NationOrder,
     NationSnapshot,
     PolicyType,
+    PrisonerDecision,
     ProvinceDynamic,
     RelationStatus,
     SeasonType,
@@ -166,6 +168,65 @@ _SUCCESSOR_GIVEN_POOL: list[str] = [
     "昭", "景", "渊", "恒", "毅", "宁", "宣", "锋", "澈", "峻", "岚", "熙", "承", "凛", "晏", "策",
 ]
 
+POACH_COST = 250
+RANSOM_FEE = 350
+
+INITIAL_HERO_PRESETS: dict[str, list[dict]] = {
+    "nation_1": [
+        {"name": "霍镇岳", "title": "镇国大将军", "role": "general", "valor": 91, "wit": 76, "loyalty": 88},
+        {"name": "裴景行", "title": "中书令", "role": "strategist", "valor": 62, "wit": 93, "loyalty": 86},
+    ],
+    "nation_2": [
+        {"name": "赫连铁", "title": "玄甲先锋", "role": "general", "valor": 95, "wit": 70, "loyalty": 86},
+        {"name": "宇文策", "title": "北境军师", "role": "strategist", "valor": 68, "wit": 86, "loyalty": 84},
+    ],
+    "nation_3": [
+        {"name": "白守关", "title": "铁门都督", "role": "general", "valor": 90, "wit": 78, "loyalty": 89},
+        {"name": "公孙度", "title": "西岐谋主", "role": "strategist", "valor": 65, "wit": 91, "loyalty": 85},
+    ],
+    "nation_4": [
+        {"name": "陆清帆", "title": "水泽都统", "role": "general", "valor": 85, "wit": 80, "loyalty": 86},
+        {"name": "范知水", "title": "江南计相", "role": "strategist", "valor": 60, "wit": 92, "loyalty": 88},
+    ],
+    "nation_5": [
+        {"name": "戚破浪", "title": "楼船总兵", "role": "general", "valor": 88, "wit": 77, "loyalty": 84},
+        {"name": "沈算珠", "title": "东澜财相", "role": "strategist", "valor": 58, "wit": 94, "loyalty": 85},
+    ],
+    "nation_6": [
+        {"name": "林惊涛", "title": "东海女将", "role": "general", "valor": 92, "wit": 75, "loyalty": 87},
+        {"name": "谢观澜", "title": "海权参赞", "role": "strategist", "valor": 66, "wit": 87, "loyalty": 84},
+    ],
+    "nation_7": [
+        {"name": "周断锋", "title": "游击骁将", "role": "general", "valor": 86, "wit": 74, "loyalty": 82},
+        {"name": "苏纵横", "title": "纵横策士", "role": "strategist", "valor": 61, "wit": 95, "loyalty": 83},
+    ],
+    "nation_8": [
+        {"name": "阿史那狼", "title": "草原狼骑", "role": "general", "valor": 94, "wit": 68, "loyalty": 88},
+        {"name": "萨满苍", "title": "大帐智者", "role": "strategist", "valor": 64, "wit": 84, "loyalty": 86},
+    ],
+}
+
+
+def create_initial_heroes(nation_ids: list[str]) -> list[HeroRecord]:
+    heroes: list[HeroRecord] = []
+    for nid in nation_ids:
+        presets = INITIAL_HERO_PRESETS.get(nid, [])
+        for idx, hp in enumerate(presets, start=1):
+            heroes.append(
+                HeroRecord(
+                    id=f"hero_{nid}_{idx}",
+                    name=hp["name"],
+                    title=hp["title"],
+                    role=hp["role"],
+                    nation_id=nid,
+                    valor=hp["valor"],
+                    wit=hp["wit"],
+                    loyalty=hp["loyalty"],
+                    status="active",
+                )
+            )
+    return heroes
+
 
 def create_initial_monarch(nation_id: str, seed: int) -> MonarchProfile:
     idx = sum(ord(c) for c in nation_id)
@@ -280,6 +341,7 @@ class SimulationSession:
                         major=True,
                     )
                 ],
+                heroes=create_initial_heroes([n.id for n in init_nations]),
                 has_major_event=True,
             )
         ]
@@ -432,6 +494,29 @@ class SimulationSession:
             if bid not in curr_blds and treasury >= info["cost"]
         ]
 
+        captured_prisoners = [
+            {
+                "hero_id": h.id,
+                "name": h.name,
+                "role": h.role,
+                "origin_nation": h.nation_id,
+                "loyalty": h.loyalty,
+            }
+            for h in snap.heroes
+            if h.status == "captured" and h.captor_id == nation_id
+        ]
+        poachable_heroes = [
+            {
+                "hero_id": h.id,
+                "name": h.name,
+                "role": h.role,
+                "nation_id": h.nation_id,
+                "loyalty": h.loyalty,
+            }
+            for h in snap.heroes
+            if h.status == "active" and h.nation_id != nation_id and h.loyalty <= 68 and treasury >= POACH_COST
+        ]
+
         return {
             "owned_provinces": owned_ids,
             "land_targets": land_targets,
@@ -444,6 +529,8 @@ class SimulationSession:
             "law_hints": can_enact,
             "repeal_hints": can_repeal,
             "build_hints": can_build,
+            "captured_prisoners": captured_prisoners,
+            "poachable_heroes": poachable_heroes,
         }
 
     def mock_decide(self, snap: TurnSnapshot, nation: NationSnapshot, candidates: dict, rng: np.random.Generator) -> NationOrder:
@@ -626,6 +713,26 @@ class SimulationSession:
             else:
                 build_choice = candidates["can_build"][0]
 
+        # 5. Rule AI prisoner handling & hero poaching
+        prisoner_action: PrisonerDecision | None = None
+        prisoners = candidates.get("captured_prisoners") or []
+        if prisoners:
+            p0 = prisoners[0]
+            if "benevolent" in traits or "ambitious" in traits or p0["loyalty"] <= 72:
+                prisoner_action = PrisonerDecision(hero_id=p0["hero_id"], action="recruit")
+            elif "mercantile" in traits and nation.treasury < 800:
+                prisoner_action = PrisonerDecision(hero_id=p0["hero_id"], action="ransom")
+            elif "bellicose" in traits and p0["loyalty"] >= 82 and rng.random() < 0.45:
+                prisoner_action = PrisonerDecision(hero_id=p0["hero_id"], action="execute")
+            else:
+                prisoner_action = PrisonerDecision(hero_id=p0["hero_id"], action="recruit")
+
+        poach_hero_id: str | None = None
+        poachables = candidates.get("poachable_heroes") or []
+        if poachables and nation.treasury >= 650 and rng.random() < (0.45 if ("treacherous" in traits or "ambitious" in traits) else 0.30):
+            best_p = min(poachables, key=lambda x: x["loyalty"])
+            poach_hero_id = best_p["hero_id"]
+
         return NationOrder(
             nation_id=nation.id,
             policy=policy,
@@ -635,6 +742,8 @@ class SimulationSession:
             enact_law=enact_law,
             repeal_law=repeal_law,
             build=build_choice,
+            prisoner_action=prisoner_action,
+            poach_hero_id=poach_hero_id,
             edict=edict,
         )
 
@@ -667,10 +776,17 @@ class SimulationSession:
         if new_pacts:
             for npact in new_pacts:
                 pacts.append(npact.model_copy(deep=True))
+        heroes: list[HeroRecord] = (
+            [h.model_copy(deep=True) for h in prev.heroes]
+            if prev.heroes
+            else create_initial_heroes([n.id for n in nations])
+        )
+        hero_map: dict[str, HeroRecord] = {h.id: h for h in heroes}
         events: list[SimEvent] = []
         battles: list[BattleRecord] = []
         hostile_pairs: set[tuple[str, str]] = set()
         capital_fallen_nations: set[str] = set()
+        last_conqueror: dict[str, str] = {}
 
         # Expire truces
         for pair in list(self.truces.keys()):
@@ -793,6 +909,94 @@ class SimulationSession:
                             nation_ids=[nid, tid], major=False,
                         ))
 
+        # 2.8 Prisoner Handling (Recruit / Execute / Ransom) & Hero Poaching
+        for nid, order in orders.items():
+            actor = nation_map[nid]
+            if not actor.is_alive:
+                continue
+            a_traits = set(actor.monarch.traits) if actor.monarch else set()
+            has_strat = any(h.status == "active" and h.nation_id == nid and h.role == "strategist" for h in heroes)
+
+            if order.prisoner_action is not None:
+                pa = order.prisoner_action
+                target_h = hero_map.get(pa.hero_id)
+                if target_h and target_h.status == "captured" and target_h.captor_id == nid:
+                    orig_nat = nation_map.get(target_h.nation_id)
+                    orig_name = orig_nat.name if orig_nat else target_h.nation_id
+                    if pa.action == "recruit":
+                        chance = (100 - target_h.loyalty) * 0.014
+                        if "benevolent" in a_traits:
+                            chance += 0.18
+                        if has_strat:
+                            chance += 0.12
+                        if orig_nat and not orig_nat.is_alive:
+                            chance += 0.35
+                        if rng.random() < max(0.15, min(0.92, chance)):
+                            target_h.nation_id = nid
+                            target_h.captor_id = None
+                            target_h.status = "active"
+                            target_h.loyalty = 74
+                            events.append(SimEvent(
+                                turn=next_turn, year=next_year, season=next_season, kind="hero",
+                                text=f"【名将归降】原{orig_name}{target_h.title}{target_h.name}感念礼遇，正式投降归顺{actor.name}！",
+                                nation_ids=[x for x in [nid, orig_nat.id if orig_nat else None] if x], major=True,
+                            ))
+                        else:
+                            target_h.loyalty = max(15, target_h.loyalty - 8)
+                            events.append(SimEvent(
+                                turn=next_turn, year=next_year, season=next_season, kind="hero",
+                                text=f"{actor.name}劝降俘虏{target_h.name}未果，但对方心志已有所动摇。",
+                                nation_ids=[nid], major=False,
+                            ))
+                    elif pa.action == "execute":
+                        target_h.status = "dead"
+                        target_h.captor_id = None
+                        actor.reputation = max(0, actor.reputation - 5)
+                        for pid, pd in provs.items():
+                            if pd.owner_id == nid:
+                                pd.control = min(98, pd.control + 3)
+                        events.append(SimEvent(
+                            turn=next_turn, year=next_year, season=next_season, kind="hero",
+                            text=f"【阵前斩将】{actor.name}下令将俘虏{orig_name}{target_h.title}{target_h.name}斩首示众，震慑诸侯！",
+                            nation_ids=[x for x in [nid, orig_nat.id if orig_nat else None] if x], major=True,
+                        ))
+                    elif pa.action == "ransom" and orig_nat and orig_nat.is_alive and orig_nat.treasury >= RANSOM_FEE:
+                        orig_nat.treasury -= RANSOM_FEE
+                        actor.treasury += RANSOM_FEE
+                        target_h.status = "active"
+                        target_h.captor_id = None
+                        target_h.loyalty = min(98, target_h.loyalty + 10)
+                        events.append(SimEvent(
+                            turn=next_turn, year=next_year, season=next_season, kind="hero",
+                            text=f"【重金赎将】{orig_name}支付 {RANSOM_FEE} 钱向{actor.name}赎回{target_h.title}{target_h.name}，君臣重聚！",
+                            nation_ids=[nid, orig_nat.id], major=True,
+                        ))
+
+            if order.poach_hero_id and actor.treasury >= POACH_COST:
+                ph = hero_map.get(order.poach_hero_id)
+                if ph and ph.status == "active" and ph.nation_id != nid and ph.loyalty <= 68:
+                    actor.treasury -= POACH_COST
+                    old_nat = nation_map.get(ph.nation_id)
+                    old_name = old_nat.name if old_nat else ph.nation_id
+                    poach_p = (78 - ph.loyalty) * 0.016 + (0.14 if has_strat else 0.0)
+                    if "mercantile" in a_traits or "treacherous" in a_traits:
+                        poach_p += 0.10
+                    if rng.random() < max(0.18, min(0.88, poach_p)):
+                        ph.nation_id = nid
+                        ph.loyalty = 76
+                        events.append(SimEvent(
+                            turn=next_turn, year=next_year, season=next_season, kind="hero",
+                            text=f"【重金策反】{actor.name}暗中砸下重金，成功挖角{old_name}{ph.title}{ph.name}连夜叛逃投诚！",
+                            nation_ids=[x for x in [nid, old_nat.id if old_nat else None] if x], major=True,
+                        ))
+                    else:
+                        ph.loyalty = max(20, ph.loyalty - 5)
+                        events.append(SimEvent(
+                            turn=next_turn, year=next_year, season=next_season, kind="hero",
+                            text=f"{actor.name}试图重金策反{old_name}的{ph.name}遭到婉拒，但暗中已埋下猜忌。",
+                            nation_ids=[nid], major=False,
+                        ))
+
         # 3. Domestic Production, Season Yields, Control & Unrest, Recruitment
         food_mult = 1.45 if next_season == "autumn" else (1.10 if next_season == "spring" else 0.90)
         trade_mult = 1.25 if next_season == "summer" else 1.00
@@ -847,6 +1051,8 @@ class SimulationSession:
             law_set = set(n.laws)
             bld_set = set(n.buildings)
             trait_set = set(n.monarch.traits) if n.monarch else set()
+            active_strats = [h for h in heroes if h.status == "active" and h.nation_id == n.id and h.role == "strategist"]
+            strat_bonus = max(((h.wit - 60) * 0.0025 for h in active_strats), default=0.0)
             prev_treasury = n.treasury
             prev_food = n.food
 
@@ -858,6 +1064,9 @@ class SimulationSession:
                 eff = 0.45 + 0.55 * (pd.control / 100.0)
                 g_y = ps.gold_yield * (1.0 + pd.development / 120.0) * eff
                 f_y = ps.food_yield * (1.0 + pd.development / 150.0) * eff * food_mult
+                if strat_bonus > 0:
+                    g_y *= (1.0 + strat_bonus)
+                    f_y *= (1.0 + strat_bonus)
                 if "ambitious" in trait_set:
                     g_y *= 1.08
                     f_y *= 1.08
@@ -1016,10 +1225,16 @@ class SimulationSession:
                 def_laws = set(def_nat.laws) if def_nat else set()
                 def_blds = set(def_nat.buildings) if def_nat else set()
                 def_traits = set(def_nat.monarch.traits) if (def_nat and def_nat.monarch) else set()
+                atk_gens = [h for h in heroes if h.status == "active" and h.nation_id == nid and h.role == "general"]
+                atk_gen = max(atk_gens, key=lambda h: h.valor) if atk_gens else None
+                def_gens = [h for h in heroes if h.status == "active" and h.nation_id == def_id and h.role == "general"] if def_id else []
+                def_gen = max(def_gens, key=lambda h: h.valor) if def_gens else None
                 if def_id is not None:
                     hostile_pairs.add((nid, def_id))
 
                 atk_mult = 1.0
+                if atk_gen is not None:
+                    atk_mult += max(0.04, (atk_gen.valor - 60) * 0.004)
                 if "bellicose" in atk_traits:
                     atk_mult += 0.10
                 if "elite_army" in atk_laws:
@@ -1030,6 +1245,8 @@ class SimulationSession:
                     atk_mult += 0.12
 
                 def_mult = TERRAIN_DEF_BONUS.get(dst_static.terrain, 1.0)
+                if def_gen is not None:
+                    def_mult += max(0.04, (def_gen.valor - 60) * 0.0035)
                 if "cautious" in def_traits:
                     def_mult += 0.12
                 if dst_p.is_capital:
@@ -1058,22 +1275,60 @@ class SimulationSession:
                     old_owner_name = nation_map[def_id].name if (def_id and def_id in nation_map) else "无主守军"
                     if dst_p.is_capital and def_id is not None:
                         capital_fallen_nations.add(def_id)
+                    if def_id is not None:
+                        last_conqueror[def_id] = nid
                     dst_p.owner_id = nid
                     dst_p.garrison = survivors
                     dst_p.control = max(35, dst_p.control - 18)
                     dst_p.unrest = min(85, dst_p.unrest + 14)
                     dst_p.is_capital = False
+                    lead_str = f"大将{atk_gen.name}率兵" if atk_gen else "派兵"
+                    if atk_gen:
+                        atk_gen.wins += 1
                     events.append(SimEvent(
                         turn=next_turn, year=next_year, season=next_season, kind="capture",
-                        text=f"{attacker.name}派兵{'渡海' if atk.is_naval else ''}拿下了{dst_static.name}（原属{old_owner_name}）！",
+                        text=f"{attacker.name}{lead_str}{'渡海' if atk.is_naval else ''}拿下了{dst_static.name}（原属{old_owner_name}）！",
                         nation_ids=[x for x in [nid, def_id] if x],
                         major=(def_id is not None),
                     ))
+                    # Battlefield hero capture / KIA roll on defeated defender's general
+                    if def_gen is not None and def_id is not None:
+                        def_gen.loyalty = max(20, def_gen.loyalty - 6)
+                        roll = float(rng.random())
+                        if roll < 0.06:
+                            def_gen.status = "dead"
+                            events.append(SimEvent(
+                                turn=next_turn, year=next_year, season=next_season, kind="hero",
+                                text=f"【大将阵亡】{old_owner_name}{def_gen.title}{def_gen.name}在{dst_static.name}血战中力竭阵亡！",
+                                nation_ids=[nid, def_id], major=True,
+                            ))
+                        elif roll < 0.28:
+                            def_gen.status = "captured"
+                            def_gen.captor_id = nid
+                            events.append(SimEvent(
+                                turn=next_turn, year=next_year, season=next_season, kind="hero",
+                                text=f"【生擒名将】{old_owner_name}{def_gen.title}{def_gen.name}在{dst_static.name}之战中被{attacker.name}生擒活捉，押入大牢！",
+                                nation_ids=[nid, def_id], major=True,
+                            ))
                 else:
                     atk_loss = int(sent * 0.62)
                     def_loss = int(def_troops * min(0.55, (atk_power / max(def_power, 1.0)) * 0.45))
                     dst_p.garrison = max(200, def_troops - def_loss)
                     src_p.garrison += max(0, sent - atk_loss)
+                    if def_gen:
+                        def_gen.wins += 1
+                    if atk_gen is not None and def_id is not None:
+                        atk_gen.loyalty = max(20, atk_gen.loyalty - 5)
+                        roll = float(rng.random())
+                        if roll < 0.14:
+                            atk_gen.status = "captured"
+                            atk_gen.captor_id = def_id
+                            def_name = nation_map[def_id].name if def_id in nation_map else def_id
+                            events.append(SimEvent(
+                                turn=next_turn, year=next_year, season=next_season, kind="hero",
+                                text=f"【反杀生擒】{attacker.name}{atk_gen.title}{atk_gen.name}强攻{dst_static.name}受挫，反被{def_name}守军生擒！",
+                                nation_ids=[nid, def_id], major=True,
+                            ))
 
                 battles.append(BattleRecord(
                     attacker_id=nid,
@@ -1190,6 +1445,13 @@ class SimulationSession:
                 if n.is_alive:
                     n.is_alive = False
                     n.manpower = 0
+                    conq_id = last_conqueror.get(n.id)
+                    if conq_id and conq_id in nation_map and nation_map[conq_id].is_alive:
+                        for h in heroes:
+                            if h.status == "active" and h.nation_id == n.id:
+                                h.status = "captured"
+                                h.captor_id = conq_id
+                                h.loyalty = max(25, h.loyalty - 20)
                     events.append(SimEvent(
                         turn=next_turn, year=next_year, season=next_season, kind="elimination",
                         text=f"灭国！{n.name}丢光了所有地盘，正式出局。",
@@ -1237,6 +1499,14 @@ class SimulationSession:
             n.manpower = sum(provs[pid].garrison for pid in owned)
             n.control = int(round(sum(provs[pid].control for pid in owned) / len(owned)))
             n.unrest = int(round(sum(provs[pid].unrest for pid in owned) / len(owned)))
+            # Natural loyalty drift for active heroes
+            n_traits = set(n.monarch.traits) if n.monarch else set()
+            for h in heroes:
+                if h.status == "active" and h.nation_id == n.id:
+                    if n.unrest >= 45 or n.reputation < 65:
+                        h.loyalty = max(20, h.loyalty - 3)
+                    elif "benevolent" in n_traits or "honorable" in n_traits:
+                        h.loyalty = min(98, h.loyalty + 2)
             n.label_pos = [
                 round(sum(self.prov_static[pid].center[0] for pid in owned) / len(owned), 1),
                 round(sum(self.prov_static[pid].center[1] for pid in owned) / len(owned), 1),
@@ -1252,6 +1522,7 @@ class SimulationSession:
             battles=battles,
             events=events,
             pacts=pacts,
+            heroes=heroes,
             has_major_event=any(e.major for e in events),
         )
         self.history.append(snap)
@@ -1281,6 +1552,8 @@ class SimulationSession:
             for nat in snap.nations:
                 if nat.monarch is None:
                     nat.monarch = create_initial_monarch(nat.id, m.seed)
+            if not snap.heroes:
+                snap.heroes = create_initial_heroes([nat.id for nat in snap.nations])
         sess.chronicles = {int(k): str(v) for k, v in (data.get("chronicles") or {}).items()}
         sess.decision_logs = {int(k): list(v) for k, v in (data.get("decision_logs") or {}).items()}
         sess.truces = {(str(a), str(b)): int(t) for a, b, t in (data.get("truces") or [])}

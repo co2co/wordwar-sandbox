@@ -19,7 +19,7 @@ from .engine import (
     SEASON_CN,
     SimulationSession,
 )
-from .schemas import AttackOrder, DiplomaticAction, NationOrder, PolicyType, SecretPact
+from .schemas import AttackOrder, DiplomaticAction, NationOrder, PolicyType, PrisonerDecision, SecretPact
 
 DIPLO_CN = {
     "declare_war": "宣战",
@@ -177,6 +177,20 @@ def parse_monarch_order_json(
     repeal_law = _normalize_enum(obj.get("repeal_law"), valid_repeal) if valid_repeal else None
     build_choice = _normalize_enum(obj.get("build"), valid_build) if valid_build else None
 
+    # Optional: prisoner_action & poach_hero_id (strictly validated against closed-set candidates)
+    valid_prisoner_ids = {p["hero_id"] for p in (candidates.get("captured_prisoners") or []) if isinstance(p, dict) and p.get("hero_id")}
+    prisoner_action: PrisonerDecision | None = None
+    pa_raw = obj.get("prisoner_action")
+    if isinstance(pa_raw, dict) and valid_prisoner_ids:
+        hid = str(pa_raw.get("hero_id") or "").strip()
+        act = _normalize_enum(pa_raw.get("action"), {"recruit", "execute", "ransom"})
+        if hid in valid_prisoner_ids and act:
+            prisoner_action = PrisonerDecision(hero_id=hid, action=act)  # type: ignore[arg-type]
+
+    valid_poach_ids = {p["hero_id"] for p in (candidates.get("poachable_heroes") or []) if isinstance(p, dict) and p.get("hero_id")}
+    poach_raw = str(obj.get("poach_hero_id") or "").strip()
+    poach_hero_id = poach_raw if poach_raw in valid_poach_ids else None
+
     # Optional: secret_note (must target a valid diplomatic nation; optional pact sub-object)
     secret_note: dict[str, Any] | None = None
     sn_raw = obj.get("secret_note")
@@ -208,6 +222,8 @@ def parse_monarch_order_json(
         enact_law=enact_law,
         repeal_law=repeal_law,
         build=build_choice,
+        prisoner_action=prisoner_action,
+        poach_hero_id=poach_hero_id,
         edict=edict,
         memory=memory_note,
     )
@@ -274,11 +290,28 @@ def _build_nation_brief(
             pact_lines.append(f"与{other_name}密约互不侵犯（剩余{remain}季，背刺突袭将暴跌信誉）")
     pacts_block = f"当前生效密约：{'；'.join(pact_lines)}\n" if pact_lines else ""
 
+    own_heroes = [h for h in snap.heroes if h.status == "active" and h.nation_id == nation_id]
+    heroes_str = (
+        "、".join(
+            f"{h.title}{h.name}({'武' + str(h.valor) if h.role == 'general' else '谋' + str(h.wit)},忠{h.loyalty})"
+            for h in own_heroes
+        )
+        or "暂无"
+    )
+    prisoners_here = [h for h in snap.heroes if h.status == "captured" and h.captor_id == nation_id]
+    prisoners_line = (
+        f"本国关押敌将：{'、'.join(f'{h.name}({h.id},忠{h.loyalty})' for h in prisoners_here)}\n"
+        if prisoners_here
+        else ""
+    )
+
     return (
         f"当前时间：第 {snap.year} 年 · {SEASON_CN[snap.season]}（第 {snap.turn} 季）\n"
         f"{monarch_line}"
         f"本国：{nation.name}（{nation.archetype}）| 领土 {nation.province_count} 郡 | 总兵力 {nation.manpower} | "
         f"国库 {nation.treasury}（上季{nation.gold_delta:+d}） | 粮仓 {nation.food}（上季{nation.food_delta:+d}） | 平均控制力 {nation.control}% | 动荡度 {nation.unrest}%\n"
+        f"麾下名臣：{heroes_str}\n"
+        f"{prisoners_line}"
         f"已生效法典：{laws_str} | 已建成战略基建：{blds_str}\n"
         f"{pacts_block}"
         f"本国郡县：{'；'.join(prov_lines)}\n"
@@ -597,7 +630,7 @@ def iter_llm_quarter_events(
                 append_turn_memory(n.id, sess.sim_id, new_snap.turn, season_label, note, runtime_dir=runtime_dir)
 
     for ev in new_snap.events:
-        if ev.kind in ("betrayal", "succession", "pact") and ev.major:
+        if ev.kind in ("betrayal", "succession", "pact", "hero") and ev.major:
             for rel_nid in ev.nation_ids:
                 append_turn_memory(rel_nid, sess.sim_id, new_snap.turn, season_label, ev.text, runtime_dir=runtime_dir)
         if ev.major:

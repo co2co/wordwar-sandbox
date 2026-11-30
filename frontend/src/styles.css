@@ -1338,6 +1338,41 @@ body,
   font-weight: 600;
 }
 
+.nation-heroes-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.hero-chip {
+  font-size: 10px;
+  border-radius: 4px;
+  padding: 0 5px;
+  line-height: 1.5;
+  font-weight: 500;
+}
+
+.hero-chip.general {
+  background: rgba(139, 47, 20, 0.11);
+  color: #7c2b14;
+}
+
+.hero-chip.strategist {
+  background: rgba(45, 75, 90, 0.12);
+  color: #264857;
+}
+
+.hero-chip.wavering {
+  outline: 1px dashed rgba(184, 118, 20, 0.7);
+}
+
+.hero-chip.prisoner {
+  background: rgba(74, 58, 42, 0.18);
+  color: #3d2c1e;
+  font-weight: 600;
+}
+
 .card {
   box-shadow: 0 1px 4px rgba(56, 42, 24, 0.06);
 }

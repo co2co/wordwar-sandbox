@@ -1375,6 +1375,37 @@ export const App: React.FC = () => {
                             )}
                           </div>
                         )}
+                        {n.is_alive !== false && viewedSnap?.heroes && (() => {
+                          const ownHeroes = viewedSnap.heroes.filter(
+                            (h) => h.status === 'active' && h.nation_id === n.id,
+                          );
+                          const prisoners = viewedSnap.heroes.filter(
+                            (h) => h.status === 'captured' && h.captor_id === n.id,
+                          );
+                          if (ownHeroes.length === 0 && prisoners.length === 0) return null;
+                          return (
+                            <div className="nation-heroes-row">
+                              {ownHeroes.map((h) => (
+                                <span
+                                  key={h.id}
+                                  className={`hero-chip ${h.role} ${h.loyalty <= 68 ? 'wavering' : ''}`}
+                                  title={`${h.title} · ${h.role === 'general' ? `武略 ${h.valor}` : `谋略 ${h.wit}`} · 忠诚 ${h.loyalty}${h.wins > 0 ? ` · 胜绩 ${h.wins}` : ''}${h.loyalty <= 68 ? '（忠诚动摇，易被敌国策反）' : ''}`}
+                                >
+                                  {h.role === 'general' ? '将' : '谋'}·{h.name}({h.loyalty})
+                                </span>
+                              ))}
+                              {prisoners.map((p) => (
+                                <span
+                                  key={p.id}
+                                  className="hero-chip prisoner"
+                                  title={`关押敌俘：${p.title}${p.name}（忠诚 ${p.loyalty}，可劝降/斩杀/索赎）`}
+                                >
+                                  俘·{p.name}
+                                </span>
+                              ))}
+                            </div>
+                          );
+                        })()}
                         {((n.laws && n.laws.length > 0) || (n.buildings && n.buildings.length > 0)) && (
                           <div className="nation-traits">
                             {n.laws?.map((lid) => (

@@ -53,6 +53,20 @@ export interface MonarchProfile {
   traits: string[];
 }
 
+export interface HeroRecord {
+  id: string;
+  name: string;
+  title: string;
+  role: 'general' | 'strategist';
+  nation_id: string;
+  captor_id?: string | null;
+  valor: number;
+  wit: number;
+  loyalty: number;
+  status: 'active' | 'captured' | 'dead';
+  wins: number;
+}
+
 export interface SecretPact {
   id: string;
   kind: 'joint_attack' | 'non_aggression';
@@ -159,6 +173,7 @@ export interface TurnSnapshot {
   battles: BattleRecord[];
   events: SimEvent[];
   pacts?: SecretPact[];
+  heroes?: HeroRecord[];
   has_major_event: boolean;
 }
 

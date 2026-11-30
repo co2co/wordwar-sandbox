@@ -11,6 +11,9 @@ RelationStatus = Literal["neutral", "allied", "war", "truce", "vassal", "overlor
 DiploActionType = Literal["declare_war", "propose_alliance", "propose_peace", "demand_vassal", "break_alliance"]
 PactKind = Literal["joint_attack", "non_aggression"]
 PactStatus = Literal["active", "fulfilled", "betrayed", "expired"]
+HeroRole = Literal["general", "strategist"]
+HeroStatus = Literal["active", "captured", "dead"]
+PrisonerActionType = Literal["recruit", "execute", "ransom"]
 
 
 class MonarchProfile(BaseModel):
@@ -19,6 +22,25 @@ class MonarchProfile(BaseModel):
     age: int = 38
     lifespan: int = 62
     traits: list[str] = Field(default_factory=list)
+
+
+class HeroRecord(BaseModel):
+    id: str
+    name: str
+    title: str
+    role: HeroRole
+    nation_id: str
+    captor_id: str | None = None
+    valor: int = 80
+    wit: int = 80
+    loyalty: int = 85
+    status: HeroStatus = "active"
+    wins: int = 0
+
+
+class PrisonerDecision(BaseModel):
+    hero_id: str
+    action: PrisonerActionType
 
 
 class SecretPact(BaseModel):
@@ -56,6 +78,8 @@ class NationOrder(BaseModel):
     enact_law: str | None = None
     repeal_law: str | None = None
     build: str | None = None
+    prisoner_action: PrisonerDecision | None = None
+    poach_hero_id: str | None = None
     edict: str = ""
     memory: str = ""
 
@@ -92,6 +116,7 @@ class SimEvent(BaseModel):
         "succession",
         "pact",
         "betrayal",
+        "hero",
     ]
     text: str
     nation_ids: list[str] = Field(default_factory=list)
@@ -143,6 +168,7 @@ class TurnSnapshot(BaseModel):
     battles: list[BattleRecord] = Field(default_factory=list)
     events: list[SimEvent] = Field(default_factory=list)
     pacts: list[SecretPact] = Field(default_factory=list)
+    heroes: list[HeroRecord] = Field(default_factory=list)
     has_major_event: bool = False
 
 
