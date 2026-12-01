@@ -22,7 +22,7 @@ popd
 :START_SERVER
 echo [Starting] Local URL: http://127.0.0.1:8000/
 echo [Starting] LAN URL:   http://<LAN-IP>:8000/  (use this machine's IPv4 address)
-echo [Tip] Allow inbound TCP 8000 in Windows Firewall. Keep local Strata LLM on :8080. Press Ctrl+C to stop.
+echo [Tip] Allow inbound TCP 8000 in Windows Firewall. Local OpenAI-compatible LLM defaults to :8080 (optional). Press Ctrl+C to stop.
 echo.
 
 start "" /b cmd /c "ping -n 3 127.0.0.1 >nul & start http://127.0.0.1:8000/"
