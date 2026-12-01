@@ -470,7 +470,8 @@ function drawOffmapFrontierMask(
     ctx.stroke();
   }
 
-  // Subtle classical cartography labels for off-map frontier regions
+  // Subtle classical cartography labels for off-map frontier regions (deduplicated)
+  const usedLabels = new Set<string>();
   for (const z of offmapZones) {
     const [cx, cy] = z.center;
     const nx = cx / width;
@@ -483,6 +484,8 @@ function drawOffmapFrontierMask(
     } else {
       label = '南疆瘴林';
     }
+    if (usedLabels.has(label)) continue;
+    usedLabels.add(label);
 
     ctx.save();
     ctx.font = 'italic 600 16px "Noto Serif SC", "Songti SC", serif';

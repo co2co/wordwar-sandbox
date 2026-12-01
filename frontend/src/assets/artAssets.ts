@@ -120,7 +120,7 @@ function bootCoreAssets() {
   }
 
   loadAsync('/assets/avatars/chronicler.webp', (img) => avatarImages.set('chronicler', img));
-  loadAsync('/assets/maps/east_asia_ink_v1.webp', (img) => {
+  loadAsync('/assets/maps/east_asia_ink_v1.webp?v=1.7.1', (img) => {
     worldMapImage = img;
   });
 }
