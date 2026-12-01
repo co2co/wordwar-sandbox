@@ -187,6 +187,8 @@ def resolve_council_phase(
     nation_map: dict[str, NationSnapshot],
     orders: dict[str, NationOrder],
     provs: dict[str, ProvinceDynamic],
+    diplo: dict[str, dict[str, RelationStatus]],
+    hostile_pairs: set[tuple[str, str]],
     events: list[SimEvent],
 ) -> None:
     # 2.9 Canglan Council Resolution (every 8 quarters when >=3 nations alive)

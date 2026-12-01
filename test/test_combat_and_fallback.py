@@ -276,3 +276,38 @@ def test_anthology_builder_and_api_endpoint():
     assert len(body["dynasties"]) >= 5
     assert "《沧澜通鉴》" in body["markdown"]
     assert body["filename"].endswith(".md")
+
+
+def test_naval_attack_strictly_requires_port_to_port():
+    sess = _make_session(seed=42001)
+    snap = sess.latest
+
+    # 1. Every naval reachable target from any port MUST itself be a port
+    ports = [p for p in sess.map.provinces if p.kind == "land" and p.is_port]
+    assert len(ports) >= 9
+    for port in ports:
+        reachable = sess._naval_reachable_land(port.id, max_sea_hops=2)
+        for tid in reachable:
+            assert sess.prov_static[tid].is_port is True, f"Non-port {tid} returned as naval target from {port.id}"
+
+    # 2. Combat phase must reject a forced naval attack onto a non-port province
+    src_port = next(p for p in ports if snap.provinces[p.id].owner_id is not None)
+    atk_nid = snap.provinces[src_port.id].owner_id
+    assert atk_nid is not None
+    non_port_enemy = next(
+        p for p in sess.map.provinces
+        if p.kind == "land" and not p.is_port and snap.provinces[p.id].owner_id != atk_nid
+    )
+    snap.provinces[src_port.id].garrison = 3000
+    orders = {
+        n.id: NationOrder(nation_id=n.id, policy="pacify", recruit_ratio=0.0, diplomacy=[], attacks=[])
+        for n in snap.nations
+    }
+    orders[atk_nid].attacks = [
+        AttackOrder(from_province_id=src_port.id, target_province_id=non_port_enemy.id, troops=1500, is_naval=True)
+    ]
+    new_snap = sess.step_one_quarter(orders_override=orders)
+    assert not any(
+        b.attacker_id == atk_nid and b.target_province_id == non_port_enemy.id and b.is_naval
+        for b in new_snap.battles
+    )

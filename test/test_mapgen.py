@@ -28,7 +28,15 @@ def test_generate_map_has_mainland_islands_ports_and_full_connectivity():
 
         assert len(land_provs) >= 55
         assert len(sea_provs) >= 12
-        assert len(ports) >= 12
+        assert 9 <= len(ports) <= 16, f"Seed {seed} port count out of curated range: {len(ports)}"
+        # All mainland ports must be on the East / Southeast coast (no fake North/West frontier ports)
+        for p in ports:
+            if p.terrain != "island":
+                nx = p.center[0] / m.width
+                ny = p.center[1] / m.height
+                assert (nx >= 0.50 and ny >= 0.22) or (nx >= 0.42 and ny >= 0.66), (
+                    f"Seed {seed} has non-southeast mainland port {p.name} at ({nx:.2f}, {ny:.2f})"
+                )
         assert len(islands) >= 5, f"Seed {seed} missing Japan/Taiwan/Ryukyu/Hainan island provinces"
         assert len(m.coastline_loops) >= 4, f"Seed {seed} should have mainland + multiple island coastlines"
 

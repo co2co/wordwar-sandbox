@@ -64,6 +64,9 @@ def resolve_combat_phase(
                 src_p = provs.get(atk.from_province_id)
                 if not src_p or src_p.owner_id != nid:
                     continue
+                if atk.is_naval:
+                    if not sess.prov_static[atk.from_province_id].is_port or not sess.prov_static[dst_pid].is_port:
+                        continue
                 prong_sent = min(atk.troops, max(0, src_p.garrison - 300))
                 if prong_sent < 300:
                     continue

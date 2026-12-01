@@ -885,8 +885,14 @@ def _generate_single_attempt(
     prov_by_id = {p.id: p for p in provinces}
 
     # 7. Extract province adjacency & strategic edges (including river crossings!)
+    # For maritime realism on East-Asia map:
+    # - Only East / Southeast sea zones (and seas touching islands) are navigable oceans.
+    # - North / West / Southwest border waters represent off-map frontier steppe/mountains/jungles, NOT sea!
+    # - Ports are restricted to curated Southeast mainland harbors (7) + 1~2 harbors per island group.
     edge_set: set[tuple[str, str]] = set()
     edges: list[MapEdge] = []
+    raw_sea_pairs: list[tuple[str, str]] = []
+    raw_land_sea_contacts: dict[str, list[str]] = {}
 
     for c1 in range(len(pts)):
         p1_id = cell_to_prov.get(c1)
@@ -913,18 +919,125 @@ def _generate_single_attempt(
                     kind = "land"
                 edges.append(MapEdge(source=pa.id, target=pb.id, kind=kind))
             elif pa.kind == "sea" and pb.kind == "sea":
-                pa.sea_neighbors.append(pb.id)
-                pb.sea_neighbors.append(pa.id)
-                edges.append(MapEdge(source=pa.id, target=pb.id, kind="sea"))
+                raw_sea_pairs.append((pa.id, pb.id))
             else:
                 land_p = pa if pa.kind == "land" else pb
                 sea_p = pb if pa.kind == "land" else pa
-                land_p.is_port = True
-                if sea_p.id not in land_p.sea_neighbors:
-                    land_p.sea_neighbors.append(sea_p.id)
-                if land_p.id not in sea_p.neighbors:
-                    sea_p.neighbors.append(land_p.id)
-                edges.append(MapEdge(source=land_p.id, target=sea_p.id, kind="port"))
+                raw_land_sea_contacts.setdefault(land_p.id, []).append(sea_p.id)
+
+    # Identify true East / Southeast navigable sea zones
+    island_sea_ids: set[str] = set()
+    for lid, sids in raw_land_sea_contacts.items():
+        if prov_meta_region.get(lid) in ("main_island", "minor_island"):
+            island_sea_ids.update(sids)
+
+    navigable_sea_ids: set[str] = set()
+    for p in provinces:
+        if p.kind != "sea":
+            continue
+        nx_s = p.center[0] / width
+        ny_s = p.center[1] / height
+        if (nx_s >= 0.56) or (nx_s >= 0.44 and ny_s >= 0.68) or (p.id in island_sea_ids):
+            navigable_sea_ids.add(p.id)
+
+    # Connect navigable sea zones only (north/west/southwest off-map zones stay disconnected)
+    for sa_id, sb_id in raw_sea_pairs:
+        if sa_id in navigable_sea_ids and sb_id in navigable_sea_ids:
+            sa, sb = prov_by_id[sa_id], prov_by_id[sb_id]
+            sa.sea_neighbors.append(sb.id)
+            sb.sea_neighbors.append(sa.id)
+            edges.append(MapEdge(source=sa.id, target=sb.id, kind="sea"))
+
+    # Helper to greedily pick spatially well-distributed ports from a candidate pool
+    def _pick_spaced_ports(cands: list[Province], count: int, seed_anchor: tuple[float, float] | None = None) -> list[Province]:
+        if len(cands) <= count:
+            return list(cands)
+        chosen: list[Province] = []
+        remaining = list(cands)
+        if seed_anchor is not None:
+            first = min(
+                remaining,
+                key=lambda p: (p.center[0] / width - seed_anchor[0]) ** 2 + (p.center[1] / height - seed_anchor[1]) ** 2,
+            )
+        else:
+            first = min(remaining, key=lambda p: p.center[1])  # northernmost first
+        chosen.append(first)
+        remaining.remove(first)
+        while len(chosen) < count and remaining:
+            nxt = max(
+                remaining,
+                key=lambda p: min(
+                    (p.center[0] - c.center[0]) ** 2 + (p.center[1] - c.center[1]) ** 2
+                    for c in chosen
+                ),
+            )
+            chosen.append(nxt)
+            remaining.remove(nxt)
+        return chosen
+
+    selected_ports: set[str] = set()
+
+    # A. Mainland Southeast Coast ports (strictly East/Southeast coastline touching navigable seas)
+    se_mainland_cands: list[Province] = []
+    for lid, sids in raw_land_sea_contacts.items():
+        if prov_meta_region.get(lid) != "mainland":
+            continue
+        if not any(sid in navigable_sea_ids for sid in sids):
+            continue
+        lp = prov_by_id[lid]
+        nx_l = lp.center[0] / width
+        ny_l = lp.center[1] / height
+        if (nx_l >= 0.52 and ny_l >= 0.24) or (nx_l >= 0.44 and ny_l >= 0.68):
+            se_mainland_cands.append(lp)
+
+    for lp in _pick_spaced_ports(se_mainland_cands, count=7, seed_anchor=(0.64, 0.58)):
+        selected_ports.add(lp.id)
+
+    # B. Main Island (Japan archipelago): 2 spaced ports
+    mi_cands = [
+        prov_by_id[lid]
+        for lid, sids in raw_land_sea_contacts.items()
+        if prov_meta_region.get(lid) == "main_island" and any(sid in navigable_sea_ids for sid in sids)
+    ]
+    for lp in _pick_spaced_ports(mi_cands, count=2):
+        selected_ports.add(lp.id)
+
+    # C. Each Minor Island connected component (Taiwan, Ryukyu, Hainan, etc.): 1~2 ports per island
+    minor_ids = [
+        lid for lid in raw_land_sea_contacts
+        if prov_meta_region.get(lid) == "minor_island" and any(sid in navigable_sea_ids for sid in raw_land_sea_contacts[lid])
+    ]
+    minor_visited: set[str] = set()
+    for mid in minor_ids:
+        if mid in minor_visited:
+            continue
+        comp_provs: list[Province] = []
+        q_m = deque([mid])
+        minor_visited.add(mid)
+        while q_m:
+            u = q_m.popleft()
+            comp_provs.append(prov_by_id[u])
+            for nb in prov_by_id[u].neighbors:
+                if nb not in minor_visited and prov_meta_region.get(nb) == "minor_island":
+                    minor_visited.add(nb)
+                    q_m.append(nb)
+        island_port_count = 2 if len(comp_provs) >= 3 else 1
+        for lp in _pick_spaced_ports(comp_provs, count=island_port_count):
+            selected_ports.add(lp.id)
+
+    # Wire port flags & edges ONLY for curated ports touching navigable seas
+    for pid in selected_ports:
+        land_p = prov_by_id[pid]
+        land_p.is_port = True
+        for sid in raw_land_sea_contacts.get(pid, []):
+            if sid not in navigable_sea_ids:
+                continue
+            sea_p = prov_by_id[sid]
+            if sea_p.id not in land_p.sea_neighbors:
+                land_p.sea_neighbors.append(sea_p.id)
+            if land_p.id not in sea_p.neighbors:
+                sea_p.neighbors.append(land_p.id)
+            edges.append(MapEdge(source=land_p.id, target=sea_p.id, kind="port"))
 
     # 8. Verify full land+sea connectivity
     land_provs = [p for p in provinces if p.kind == "land"]

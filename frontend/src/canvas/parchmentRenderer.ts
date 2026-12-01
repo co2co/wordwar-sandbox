@@ -438,6 +438,63 @@ function drawCompassRose(ctx: CanvasRenderingContext2D, width: number, height: n
   ctx.restore();
 }
 
+function drawOffmapFrontierMask(
+  ctx: CanvasRenderingContext2D,
+  map: MapGraph,
+  hasWorldArt: boolean,
+) {
+  const { width, height } = map;
+  const offmapZones = map.provinces.filter(
+    (p) => p.kind === 'sea' && p.rings.length > 0 && p.neighbors.length === 0 && p.sea_neighbors.length === 0,
+  );
+  if (offmapZones.length === 0) return;
+
+  ctx.save();
+  if (!hasWorldArt) {
+    // Fallback mode without ink world map: paint warm parchment wash over non-navigable zones
+    ctx.beginPath();
+    for (const z of offmapZones) {
+      for (const ring of z.rings) {
+        traceRing(ctx, ring);
+      }
+    }
+    const grad = ctx.createLinearGradient(0, 0, width * 0.7, height);
+    grad.addColorStop(0, '#ddd0b6');
+    grad.addColorStop(0.5, '#d5c6a8');
+    grad.addColorStop(1, '#c9be9f');
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.strokeStyle = '#d6c8ac';
+    ctx.lineWidth = 3.5;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+
+  // Subtle classical cartography labels for off-map frontier regions
+  for (const z of offmapZones) {
+    const [cx, cy] = z.center;
+    const nx = cx / width;
+    const ny = cy / height;
+    let label = '塞外边荒';
+    if (ny < 0.34) {
+      label = nx < 0.36 ? '西域大漠' : '漠北草原';
+    } else if (nx < 0.38) {
+      label = ny > 0.56 ? '昆仑雪岭' : '大漠戈壁';
+    } else {
+      label = '南疆瘴林';
+    }
+
+    ctx.save();
+    ctx.font = 'italic 600 16px "Noto Serif SC", "Songti SC", serif';
+    ctx.fillStyle = 'rgba(84, 66, 44, 0.38)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cx, cy);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
 export function renderParchmentMap(
   ctx: CanvasRenderingContext2D,
   map: MapGraph,
@@ -462,6 +519,9 @@ export function renderParchmentMap(
     // === 真水墨古舆图模式（三层渲染：水墨画卷底层 + 轻薄淡彩势力晕染与外疆界中层 + 军政要素顶层） ===
     // 1. 底层：完整铺开 ComfyUI 精绘东亚青绿淡墨古舆图（彻底盖住程序网格与多边形海岸）
     ctx.drawImage(worldMapImg, 0, 0, width, height);
+
+    // 1b. 原画已自带塞外大漠/雪岭/瘴林，此处仅叠印极淡的域外古卷标注
+    drawOffmapFrontierMask(ctx, map, true);
 
     // 2. 中层 A：轻薄势力淡彩 / 热力晕染（multiply 融合，透出底下连绵山川、松林与大河）
     for (const prov of map.provinces) {

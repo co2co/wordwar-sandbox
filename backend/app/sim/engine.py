@@ -214,7 +214,7 @@ class SimulationSession:
             sz_id, hops = q.popleft()
             sz = self.prov_static[sz_id]
             for land_nb in sz.neighbors:
-                if land_nb != from_prov_id:
+                if land_nb != from_prov_id and self.prov_static[land_nb].is_port:
                     targets.add(land_nb)
             if hops < max_sea_hops:
                 for next_sz in sz.sea_neighbors:
@@ -717,7 +717,7 @@ class SimulationSession:
         resolve_council_phase(
             sess=self, next_turn=next_turn, next_year=next_year, next_season=next_season,
             council_result=council_result, nations=nations, nation_map=nation_map,
-            orders=orders, provs=provs, events=events,
+            orders=orders, provs=provs, diplo=diplo, hostile_pairs=hostile_pairs, events=events,
         )
 
         # 3. Domestic Production, Season Yields, Control & Unrest, Recruitment
@@ -820,7 +820,7 @@ class SimulationSession:
                             if snb not in visited_seas:
                                 sea_q.append(snb)
                         for p_land in s_static.neighbors:
-                            if p_land in owned_set and p_land not in supplied:
+                            if p_land in owned_set and p_land not in supplied and self.prov_static[p_land].is_port:
                                 supplied.add(p_land)
                                 q_sup.append(p_land)
 
