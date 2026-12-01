@@ -1,115 +1,34 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getAvatarUrl, getSceneUrl, type SceneAssetKey } from './assets/artAssets';
+import { getAvatarUrl, getSceneUrl } from './assets/artAssets';
 import { RetroSanguoBgm } from './audio/retroBgm';
+import { AnthologyModal, type AnthologyData } from './components/AnthologyModal';
+import { AudioSettingsModal } from './components/AudioSettingsModal';
+import { DecisionFeedPanel, type MonarchDecisionCard } from './components/DecisionFeedPanel';
+import { EventScrollToast, type EventBannerData } from './components/EventScrollToast';
 import { GovernanceModal, type GovTab } from './components/GovernanceModal';
 import { MapCanvas } from './components/MapCanvas';
 import { PortraitBadge } from './components/PortraitBadge';
+import { SavesModal, type SaveSlotItem } from './components/SavesModal';
+import { TimelineFooter } from './components/TimelineFooter';
+import {
+  BLD_CN,
+  EVENT_SCENE_META,
+  LAW_CN,
+  LAYER_TABS,
+  SEASON_CN,
+  SEASON_HINT,
+  SEASON_SCENE_KEY,
+  TERRAIN_CN,
+  TIER_CN,
+  TRAIT_CN,
+} from './constants/gameMeta';
 import type {
   LayerMode,
   MapGraph,
   Province,
-  SeasonType,
   SimulationSummary,
   TurnSnapshot,
 } from './types/map';
-
-const LAYER_TABS: { key: LayerMode; label: string }[] = [
-  { key: 'political', label: '国家' },
-  { key: 'terrain', label: '地形' },
-  { key: 'development', label: '发展度' },
-  { key: 'control', label: '控制力' },
-  { key: 'unrest', label: '动荡度' },
-];
-
-const SEASON_CN: Record<SeasonType, string> = {
-  spring: '春季',
-  summer: '夏季',
-  autumn: '秋季',
-  winter: '冬季',
-};
-
-const SEASON_HINT: Record<SeasonType, string> = {
-  spring: '春耕水暖 · 宜修内政屯田',
-  summer: '风正帆悬 · 宜海贸跨海征伐',
-  autumn: '秋收粮足 · 宜大举用兵决战',
-  winter: '雪封险关 · 易守难攻行军耗损',
-};
-
-const SEASON_SCENE_KEY: Record<SeasonType, SceneAssetKey> = {
-  spring: 'season_spring',
-  summer: 'season_summer',
-  autumn: 'season_autumn',
-  winter: 'season_winter',
-};
-
-const EVENT_SCENE_META: Record<string, { scene: SceneAssetKey; seal: string; priority: number }> = {
-  schism: { scene: 'event_schism', seal: '藩镇割据', priority: 6 },
-  council: { scene: 'event_council', seal: '沧澜会盟', priority: 5 },
-  betrayal: { scene: 'event_betrayal', seal: '密约背刺', priority: 4 },
-  succession: { scene: 'event_succession', seal: '国丧易主', priority: 3 },
-  hero: { scene: 'event_hero', seal: '名将风云', priority: 2 },
-  narrative: { scene: 'event_narrative', seal: '天道大势', priority: 1 },
-};
-
-const TERRAIN_CN: Record<string, string> = {
-  plains: '平原沃土',
-  hills: '丘陵高地',
-  mountain: '险峻山地',
-  forest: '茂密林地',
-  marsh: '水网泽国',
-  steppe: '万里草原',
-  desert: '大漠戈壁',
-  island: '海岛要地',
-  sea: '可航海域',
-};
-
-const TIER_CN: Record<string, string> = {
-  strong: '强国',
-  medium: '中强',
-  weak: '弱国',
-};
-
-const LAW_CN: Record<string, string> = {
-  conscription: '全民兵役',
-  elite_army: '精锐募兵',
-  agrarian_focus: '重农屯田',
-  maritime_trade: '海贸重商',
-  iron_rule: '严刑集权',
-  light_tax: '轻徭减负',
-};
-
-const BLD_CN: Record<string, string> = {
-  granary: '大粮仓',
-  armory: '兵工坊',
-  shipyard: '深水船坞',
-  relay_station: '枢密驿站',
-};
-
-const TRAIT_CN: Record<string, { name: string; desc: string; negative?: boolean }> = {
-  bellicose: { name: '好战尚武', desc: '进攻战力+10%，每季动荡+1' },
-  benevolent: { name: '仁厚爱民', desc: '每季动荡-2、控制力+1' },
-  suspicious: { name: '生性多疑', desc: '遇背刺动荡减半，对外谨慎' },
-  ambitious: { name: '雄才大略', desc: '钱粮产出+8%，渴望扩张' },
-  cautious: { name: '老成持重', desc: '守城战力+12%，稳健守成' },
-  mercantile: { name: '精于算计', desc: '钱财收入+12%，善算筹码' },
-  honorable: { name: '重诺守信', desc: '履约信誉恢复加倍、控制力+1' },
-  treacherous: { name: '权谋善变', desc: '背刺惩罚减半，为利可随时翻脸', negative: true },
-  tyrannical: { name: '残暴不仁', desc: '每季动荡+3、名将忠诚-2，极易逼反与割据', negative: true },
-  extravagant: { name: '奢靡无度', desc: '每季赋税净损-15%，挥霍国库易铤而走险', negative: true },
-  paranoid_purger: { name: '猜忌功臣', desc: '麾下名将每季忠诚-3，极易被敌国挖角叛逃', negative: true },
-  indecisive: { name: '优柔寡断', desc: '进攻战力-10%，临阵迟疑易错失良机或爽约', negative: true },
-  reckless: { name: '穷兵黩武', desc: '进攻+8%但守城-12%、动荡+2，易打空家底崩盘', negative: true },
-  vengeful: { name: '睚眦必报', desc: '进攻战力+10%、动荡+1，记恨宿敌极难讲和', negative: true },
-  corrupt: { name: '宠信奸佞', desc: '每季控制力-2、赋税-12%，朝纲败坏边疆失控', negative: true },
-  timid: { name: '怯懦畏战', desc: '进攻战力-14%、守城+5%，面对强敌易求和退让', negative: true },
-};
-
-const TTS_VOICES = [
-  { id: 'zh-CN-YunjianNeural', label: '云健·史官(男)' },
-  { id: 'zh-CN-YunyangNeural', label: '云扬·播音(男)' },
-  { id: 'zh-CN-YunxiNeural', label: '云希·说书(男)' },
-  { id: 'zh-CN-XiaoxiaoNeural', label: '晓晓·评述(女)' },
-] as const;
 
 type TTSStatus = 'idle' | 'loading' | 'playing' | 'error';
 
@@ -121,40 +40,6 @@ interface TTSQueueItem {
   entityId?: string;
   voiceOverride?: string;
   nationId?: string;
-}
-
-interface MonarchDecisionCard {
-  type: 'nation_done' | 'nation_error';
-  nation_id: string;
-  nation_name: string;
-  short_name: string;
-  color: string;
-  profile: string;
-  model: string;
-  inherited?: boolean;
-  elapsed_s: number;
-  policy_cn?: string;
-  enact_law_cn?: string | null;
-  repeal_law_cn?: string | null;
-  build_cn?: string | null;
-  edict?: string;
-  attacks?: { from_name: string; target_name: string; troops: number; is_naval: boolean }[];
-  diplomacy?: { action_cn: string; target_name: string }[];
-  secret_note?: { to_name: string; text: string; pact_label?: string | null } | null;
-  memory?: string;
-  error?: string;
-}
-
-interface SaveSlotItem {
-  sim_id: string;
-  seed: number;
-  sea_name: string;
-  current_turn: number;
-  year: number;
-  season: SeasonType;
-  alive_nations: number;
-  total_nations: number;
-  updated_at: string;
 }
 
 export const App: React.FC = () => {
@@ -190,13 +75,11 @@ export const App: React.FC = () => {
   const [saveList, setSaveList] = useState<SaveSlotItem[]>([]);
   const [sysMenuOpen, setSysMenuOpen] = useState(false);
   const [audioModalOpen, setAudioModalOpen] = useState(false);
-  const [eventBanner, setEventBanner] = useState<{
-    id: string;
-    scene: SceneAssetKey;
-    seal: string;
-    title: string;
-    text: string;
-  } | null>(null);
+  const [eventBanner, setEventBanner] = useState<EventBannerData | null>(null);
+  const [focusTarget, setFocusTarget] = useState<{ x: number; y: number; key: number } | null>(null);
+  const [anthologyOpen, setAnthologyOpen] = useState(false);
+  const [anthologyLoading, setAnthologyLoading] = useState(false);
+  const [anthologyData, setAnthologyData] = useState<AnthologyData | null>(null);
   const eventTimerRef = useRef<number | null>(null);
   const sysMenuRef = useRef<HTMLDivElement | null>(null);
   const [voiceMasterEnabled, setVoiceMasterEnabled] = useState<boolean>(() => {
@@ -606,14 +489,44 @@ export const App: React.FC = () => {
     };
   }, [sysMenuOpen]);
 
+  const focusMapAt = useCallback((pos: number[] | null | undefined) => {
+    if (!pos || pos.length < 2) return;
+    setFocusTarget({ x: pos[0], y: pos[1], key: Date.now() + Math.random() });
+  }, []);
+
   const triggerEventScrollBanner = useCallback((summary: SimulationSummary) => {
     const snap = summary.latest;
     const majorCands = (snap.events || [])
-      .filter((e) => e.major && EVENT_SCENE_META[e.kind])
+      .filter((e) => {
+        if (!e.major || !EVENT_SCENE_META[e.kind]) return false;
+        if (e.kind === 'capture') {
+          return e.text.includes('夺取') || e.text.includes('合击');
+        }
+        return true;
+      })
       .sort((a, b) => (EVENT_SCENE_META[b.kind]?.priority ?? 0) - (EVENT_SCENE_META[a.kind]?.priority ?? 0));
     if (majorCands.length === 0) return;
     const top = majorCands[0];
     const meta = EVENT_SCENE_META[top.kind];
+
+    // Resolve event focus coordinates (prefer matching battle coordinate, fallback to involved nation label_pos)
+    let focusPos: number[] | null = null;
+    for (const b of snap.battles || []) {
+      if (b.target_name && top.text.includes(b.target_name) && b.to_pos?.length >= 2) {
+        focusPos = b.to_pos;
+        break;
+      }
+    }
+    if (!focusPos && top.nation_ids?.length) {
+      const targetNat = snap.nations.find((n) => top.nation_ids.includes(n.id));
+      if (targetNat && Array.isArray(targetNat.label_pos) && targetNat.label_pos.length >= 2) {
+        focusPos = targetNat.label_pos;
+      }
+    }
+    if (focusPos) {
+      focusMapAt(focusPos);
+    }
+
     if (eventTimerRef.current !== null) {
       window.clearTimeout(eventTimerRef.current);
     }
@@ -623,12 +536,13 @@ export const App: React.FC = () => {
       seal: meta.seal,
       title: `第 ${snap.year} 年 · ${SEASON_CN[snap.season]}`,
       text: top.text,
+      focusPos,
     });
     eventTimerRef.current = window.setTimeout(() => {
       setEventBanner(null);
       eventTimerRef.current = null;
     }, 7500);
-  }, []);
+  }, [focusMapAt]);
 
   const checkHegemony = useCallback((summary: SimulationSummary): string | null => {
     const alive = summary.latest.nations.filter((n) => n.is_alive !== false && n.province_count > 0);
@@ -969,6 +883,36 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const openAnthology = useCallback(async () => {
+    const curr = simRef.current;
+    if (!curr) return;
+    setAnthologyOpen(true);
+    setAnthologyLoading(true);
+    try {
+      const resp = await fetch(`/api/sim/${curr.sim_id}/anthology`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data: AnthologyData = await resp.json();
+      setAnthologyData(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载《沧澜通鉴》失败');
+    } finally {
+      setAnthologyLoading(false);
+    }
+  }, []);
+
+  const handleAnthologyJump = useCallback(
+    (turn: number | null, focusPos: number[] | null) => {
+      setAnthologyOpen(false);
+      if (turn !== null) {
+        void jumpToTurn(turn);
+      }
+      if (focusPos && focusPos.length >= 2) {
+        window.setTimeout(() => focusMapAt(focusPos), 120);
+      }
+    },
+    [jumpToTurn, focusMapAt],
+  );
+
   // Merge active snapshot dynamic data onto static map geometry
   const effectiveMap: MapGraph | null = useMemo(() => {
     if (!sim || !viewedSnap) return null;
@@ -1042,6 +986,7 @@ export const App: React.FC = () => {
           leftInset={sidebarOpen ? 326 : 20}
           rightInset={rightPanelOpen ? 344 : 20}
           battles={showBattles ? viewedSnap?.battles : []}
+          focusTarget={focusTarget}
           onSelectProvince={(p) => {
             setSelectedNationId(null);
             setSelectedProvId(p ? p.id : null);
@@ -1054,34 +999,11 @@ export const App: React.FC = () => {
       )}
 
       {/* ROTK-style Historical Major Event Scroll Banner */}
-      {eventBanner && (
-        <div className="event-scroll-toast" role="status">
-          <div className="event-scroll-art">
-            <img
-              src={getSceneUrl(eventBanner.scene)}
-              alt={eventBanner.seal}
-              onError={(e) => {
-                e.currentTarget.style.display = 'none';
-              }}
-            />
-            <span className="event-scroll-seal">{eventBanner.seal}</span>
-          </div>
-          <div className="event-scroll-body">
-            <div className="event-scroll-head">
-              <span className="event-scroll-time">{eventBanner.title}</span>
-              <button
-                type="button"
-                className="event-scroll-close"
-                onClick={() => setEventBanner(null)}
-                title="关闭事件卷轴"
-              >
-                ×
-              </button>
-            </div>
-            <div className="event-scroll-text">{eventBanner.text}</div>
-          </div>
-        </div>
-      )}
+      <EventScrollToast
+        banner={eventBanner}
+        onFocus={focusMapAt}
+        onClose={() => setEventBanner(null)}
+      />
 
       {/* Top Floating Layer Bar */}
       <header className="top-bar">
@@ -1148,6 +1070,18 @@ export const App: React.FC = () => {
                   >
                     <span>存档管理</span>
                     <span className="sys-menu-hint">读取 / 删除</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="sys-menu-item"
+                    disabled={!sim}
+                    onClick={() => {
+                      setSysMenuOpen(false);
+                      void openAnthology();
+                    }}
+                  >
+                    <span>翻阅《沧澜通鉴》</span>
+                    <span className="sys-menu-hint">兴衰 / 列传 / 名战</span>
                   </button>
                   <button
                     type="button"
@@ -1324,6 +1258,13 @@ export const App: React.FC = () => {
                 <div className="victory-banner-overlay">
                   <div className="victory-banner-title">天下大定</div>
                   <div className="victory-banner-text">{winnerBanner}</div>
+                  <button
+                    type="button"
+                    className="btn-primary victory-anthology-btn"
+                    onClick={() => void openAnthology()}
+                  >
+                    翻阅《沧澜通鉴》
+                  </button>
                 </div>
               </section>
             )}
@@ -1721,209 +1662,38 @@ export const App: React.FC = () => {
       </aside>
 
       {/* Right Collapsible Live Monarch Decision Feed */}
-      <aside className={`right-panel ${rightPanelOpen ? 'open' : 'collapsed'}`}>
-        <div className="sidebar-header">
-          <div>
-            <h2>国主决策实况</h2>
-            <p className="subtitle">
-              {activeTtsItem?.kind === 'secret_note'
-                ? `[密信朗读] ${activeTtsItem.label}${ttsQueueCount > 0 ? ` (+${ttsQueueCount}待播)` : ''}`
-                : thinkingActor
-                  ? `[推演中] ${thinkingActor.label}`
-                  : decisionCards.length > 0
-                    ? `第 ${viewedSnap?.year ?? 1} 年${viewedSnap ? SEASON_CN[viewedSnap.season] : ''} · 共 ${decisionCards.length} 国决断`
-                    : '点击底栏「LLM 推演 1 季」实时观战'}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setRightPanelOpen((v) => !v)}
-            title={rightPanelOpen ? '收起决策流' : '展开决策流'}
-          >
-            {rightPanelOpen ? '»' : '«'}
-          </button>
-        </div>
-
-        {rightPanelOpen && (
-          <div className="sidebar-body">
-            {thinkingActor && (
-              <div className="thinking-banner">
-                <strong>[思考中] {thinkingActor.label}</strong>
-                {thinkingActor.model && (
-                  <div className="muted-tag">
-                    {thinkingActor.profile} · {thinkingActor.model}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {decisionCards.length === 0 && !thinkingActor && (
-              <div className="decision-empty">
-                本季暂无 LLM 决策记录。点击底栏「LLM 推演 1 季」后，各国国主的诏书、出兵、外交、私密密信与内心账本将在此逐国实时流式输出，方便直观对比各模型的战略水准。
-              </div>
-            )}
-
-            {[...decisionCards].reverse().map((c, idx) => (
-              <div key={`${c.nation_id}-${idx}`} className={`decision-card ${c.type === 'nation_error' ? 'err' : ''}`}>
-                <div className="decision-head">
-                  <PortraitBadge
-                    entityId={c.nation_id}
-                    fallbackText={c.short_name}
-                    accentColor={c.color}
-                    size={32}
-                    title={c.nation_name}
-                  />
-                  <strong>{c.nation_name}</strong>
-                  <span className="model-chip" title={`${c.profile} · ${c.model}`}>
-                    {c.profile} · {c.model}
-                  </span>
-                  <span className="elapsed-chip">{c.elapsed_s}s</span>
-                </div>
-
-                {c.type === 'nation_error' ? (
-                  <div className="error-msg">[调用失败] {c.error}</div>
-                ) : (
-                  <div className="decision-content">
-                    <div className="dec-line">
-                      <span className="dec-tag">国策</span>
-                      <strong>{c.policy_cn}</strong>
-                      {c.enact_law_cn && <span className="trait-law">立法:{c.enact_law_cn}</span>}
-                      {c.repeal_law_cn && <span className="dec-tag">废法:{c.repeal_law_cn}</span>}
-                      {c.build_cn && <span className="trait-bld">建造:{c.build_cn}</span>}
-                    </div>
-                    {c.edict && (
-                      <div className="dec-edict">「{c.edict}」</div>
-                    )}
-                    {c.attacks && c.attacks.length > 0 && (
-                      <div className="dec-line">
-                        <span className="dec-tag tag-war">用兵</span>
-                        <span>
-                          {c.attacks.map((a, i) => (
-                            <span key={i}>
-                              {i > 0 ? '；' : ''}
-                              {a.from_name} → {a.is_naval ? '[渡海]' : ''}{a.target_name} ({a.troops.toLocaleString()}兵)
-                            </span>
-                          ))}
-                        </span>
-                      </div>
-                    )}
-                    {c.diplomacy && c.diplomacy.length > 0 && (
-                      <div className="dec-line">
-                        <span className="dec-tag tag-dip">外交</span>
-                        <span>
-                          {c.diplomacy.map((d, i) => `${i > 0 ? '；' : ''}${d.action_cn} ${d.target_name}`).join('')}
-                        </span>
-                      </div>
-                    )}
-                    {c.secret_note && (() => {
-                      const isReadingThis =
-                        activeTtsItem?.kind === 'secret_note' &&
-                        activeTtsItem.nationId === c.nation_id;
-                      return (
-                        <div className={`dec-line dec-secret ${isReadingThis ? 'tts-reading' : ''}`}>
-                          <span className="dec-tag tag-sec">密信</span>
-                          <span className="dec-secret-body">
-                            {c.secret_note.pact_label && (
-                              <span className="pact-inline-tag">[{c.secret_note.pact_label}]</span>
-                            )}{' '}
-                            致 {c.secret_note.to_name}：{c.secret_note.text}
-                          </span>
-                          <button
-                            type="button"
-                            className={`tts-mini-btn dec-secret-btn ${isReadingThis ? 'active' : ''}`}
-                            onClick={() => {
-                              if (isReadingThis) {
-                                stopTts();
-                              } else {
-                                speakSecretNote(
-                                  c.nation_id,
-                                  c.nation_name,
-                                  c.secret_note!.to_name,
-                                  c.secret_note!.text,
-                                  true,
-                                );
-                              }
-                            }}
-                            title={isReadingThis ? '停止朗读此密信' : '用该国主专属音色朗读此密信'}
-                          >
-                            {isReadingThis ? '停止' : '朗读'}
-                          </button>
-                        </div>
-                      );
-                    })()}
-                    {c.memory && (
-                      <div className="dec-mem">内心账本：{c.memory}</div>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </aside>
+      <DecisionFeedPanel
+        open={rightPanelOpen}
+        onToggle={() => setRightPanelOpen((v) => !v)}
+        viewedSnap={viewedSnap}
+        decisionCards={decisionCards}
+        thinkingActor={thinkingActor}
+        activeTtsItem={activeTtsItem}
+        ttsQueueCount={ttsQueueCount}
+        onStopTts={stopTts}
+        onSpeakSecretNote={speakSecretNote}
+      />
 
       {/* Bottom Interactive Quarterly Timeline Bar */}
-      <footer className="timeline-bar">
-        <div className="timeline-controls">
-          <button
-            type="button"
-            className={`btn-play ${autoRunning ? 'playing' : ''}`}
-            disabled={!sim || loading}
-            onClick={() => {
-              setAutoRunning((v) => {
-                if (v) stopTts();
-                return !v;
-              });
-            }}
-            title="自动循环推进季度，每季编年史朗读结束后自动进入下一季，直到称霸或点击暂停"
-          >
-            {autoRunning ? (ttsBusy && !stepping ? '暂停（朗读中）' : '暂停推演') : '自动推演'}
-          </button>
-          <button
-            type="button"
-            className="btn-llm"
-            disabled={!sim || stepping || autoRunning}
-            onClick={() => void stepSimLLM()}
-            title="推进 1 个季度并自动存档"
-          >
-            {stepping ? '推演中...' : 'LLM 推演 1 季'}
-          </button>
-        </div>
-
-        <span className="season-pill">
-          {viewedSnap
-            ? `第 ${viewedSnap.year} 年 · ${SEASON_CN[viewedSnap.season]} (T${viewedSnap.turn})`
-            : '第 1 年 · 春季'}
-        </span>
-
-        <div className="scrubber-wrap">
-          <input
-            type="range"
-            min={0}
-            max={sim?.current_turn ?? 0}
-            value={viewedSnap?.turn ?? 0}
-            disabled={!sim || sim.current_turn === 0}
-            onChange={(e) => void jumpToTurn(Number(e.target.value))}
-            aria-label="季度时间轴"
-          />
-          <div className="scrubber-meta">
-            <span>T0</span>
-            <span>共 {sim?.current_turn ?? 0} 季</span>
-          </div>
-        </div>
-
-        {isViewingHistory && (
-          <button
-            type="button"
-            className="btn-fork"
-            disabled={stepping}
-            onClick={() => void forkAtViewedTurn()}
-          >
-            从本季分叉重演
-          </button>
-        )}
-      </footer>
+      <TimelineFooter
+        hasSim={Boolean(sim)}
+        loading={loading}
+        stepping={stepping}
+        autoRunning={autoRunning}
+        ttsBusy={ttsBusy}
+        currentTurn={sim?.current_turn ?? 0}
+        viewedSnap={viewedSnap}
+        isViewingHistory={isViewingHistory}
+        onToggleAuto={() => {
+          setAutoRunning((v) => {
+            if (v) stopTts();
+            return !v;
+          });
+        }}
+        onStepLLM={() => void stepSimLLM()}
+        onJumpTurn={(turn) => void jumpToTurn(turn)}
+        onFork={() => void forkAtViewedTurn()}
+      />
 
       <GovernanceModal
         open={govOpen}
@@ -1935,190 +1705,59 @@ export const App: React.FC = () => {
         onConfigUpdated={handleConfigUpdated}
       />
 
-      {audioModalOpen && (
-        <div className="modal-backdrop" onClick={() => setAudioModalOpen(false)}>
-          <div
-            className="modal-panel audio-modal-panel"
-            style={{ width: 'min(480px, 92vw)' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-header">
-              <strong>音量音效设置</strong>
-              <button type="button" className="icon-btn" onClick={() => setAudioModalOpen(false)}>×</button>
-            </div>
-            <div className="modal-body">
-              <div className="audio-section">
-                <div className="audio-section-head">
-                  <label className="audio-toggle-label">
-                    <input
-                      type="checkbox"
-                      checked={voiceMasterEnabled}
-                      onChange={(e) => setVoiceMasterEnabled(e.target.checked)}
-                    />
-                    <strong>语音朗读（史官编年史 &amp; 国主密信）</strong>
-                  </label>
-                  <span className="audio-pct">{voiceMasterEnabled ? `${voiceVolume}%` : '已关闭'}</span>
-                </div>
-                <div className="audio-slider-row">
-                  <span className="muted-tag">音量</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={voiceVolume}
-                    disabled={!voiceMasterEnabled}
-                    onChange={(e) => setVoiceVolume(Number(e.target.value))}
-                    aria-label="语音朗读音量"
-                  />
-                </div>
-                <div className={`audio-sub-options ${!voiceMasterEnabled ? 'disabled' : ''}`}>
-                  <label className="audio-sub-check">
-                    <input
-                      type="checkbox"
-                      checked={ttsEnabled}
-                      disabled={!voiceMasterEnabled}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setTtsEnabled(checked);
-                        if (!checked && activeTtsItem?.kind === 'chronicle') stopTts();
-                      }}
-                    />
-                    <span>每季自动朗读《沧澜编年史》</span>
-                  </label>
-                  <label className="audio-sub-check">
-                    <input
-                      type="checkbox"
-                      checked={secretTtsEnabled}
-                      disabled={!voiceMasterEnabled}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setSecretTtsEnabled(checked);
-                        if (!checked && activeTtsItem?.kind === 'secret_note') stopTts();
-                      }}
-                    />
-                    <span>国主密信分音色实时朗读</span>
-                  </label>
-                  <div className="audio-voice-row">
-                    <span>史官朗读音色</span>
-                    <select
-                      className="tts-voice-select"
-                      value={ttsVoice}
-                      disabled={!voiceMasterEnabled}
-                      onChange={(e) => {
-                        const nextVoice = e.target.value;
-                        setTtsVoice(nextVoice);
-                        if (activeTtsItem?.kind === 'chronicle' && ttsStatus === 'playing') {
-                          void speakChronicle(latestChronicle, nextVoice, true);
-                        }
-                      }}
-                      aria-label="史官朗读音色"
-                    >
-                      {TTS_VOICES.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </div>
+      <AnthologyModal
+        open={anthologyOpen}
+        loading={anthologyLoading}
+        data={anthologyData}
+        onClose={() => setAnthologyOpen(false)}
+        onJumpToEvent={handleAnthologyJump}
+      />
 
-              <div className="audio-section">
-                <div className="audio-section-head">
-                  <label className="audio-toggle-label">
-                    <input
-                      type="checkbox"
-                      checked={bgmEnabled}
-                      onChange={(e) => {
-                        const next = e.target.checked;
-                        setBgmEnabled(next);
-                        if (next) bgmRef.current?.tryStart();
-                      }}
-                    />
-                    <strong>背景音乐（8-bit 沧澜三国古韵 BGM）</strong>
-                  </label>
-                  <span className="audio-pct">{bgmEnabled ? `${bgmVolume}%` : '已关闭'}</span>
-                </div>
-                <div className="audio-slider-row">
-                  <span className="muted-tag">音量</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={bgmVolume}
-                    disabled={!bgmEnabled}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      setBgmVolume(v);
-                      bgmRef.current?.tryStart();
-                    }}
-                    aria-label="背景音乐音量"
-                  />
-                </div>
-                <div className="audio-tip">
-                  采用经典 8-bit 东方五声音阶三声部实时合成；史官或国主朗读期间，BGM 将自动柔和压低避让人声。
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <AudioSettingsModal
+        open={audioModalOpen}
+        voiceMasterEnabled={voiceMasterEnabled}
+        voiceVolume={voiceVolume}
+        ttsEnabled={ttsEnabled}
+        secretTtsEnabled={secretTtsEnabled}
+        ttsVoice={ttsVoice}
+        bgmEnabled={bgmEnabled}
+        bgmVolume={bgmVolume}
+        onClose={() => setAudioModalOpen(false)}
+        onVoiceMasterChange={setVoiceMasterEnabled}
+        onVoiceVolumeChange={setVoiceVolume}
+        onTtsEnabledChange={(checked) => {
+          setTtsEnabled(checked);
+          if (!checked && activeTtsItem?.kind === 'chronicle') stopTts();
+        }}
+        onSecretTtsEnabledChange={(checked) => {
+          setSecretTtsEnabled(checked);
+          if (!checked && activeTtsItem?.kind === 'secret_note') stopTts();
+        }}
+        onTtsVoiceChange={(nextVoice) => {
+          setTtsVoice(nextVoice);
+          if (activeTtsItem?.kind === 'chronicle' && ttsStatus === 'playing') {
+            void speakChronicle(latestChronicle, nextVoice, true);
+          }
+        }}
+        onBgmEnabledChange={(next) => {
+          setBgmEnabled(next);
+          if (next) bgmRef.current?.tryStart();
+        }}
+        onBgmVolumeChange={(v) => {
+          setBgmVolume(v);
+          bgmRef.current?.tryStart();
+        }}
+      />
 
-      {savesOpen && (
-        <div className="modal-backdrop" onClick={() => setSavesOpen(false)}>
-          <div className="modal-panel" style={{ width: 'min(640px, 92vw)' }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <strong>推演存档管理（自动保留最近 5 次，超出自动清理）</strong>
-              <button type="button" className="icon-btn" onClick={() => setSavesOpen(false)}>×</button>
-            </div>
-            <div className="modal-body">
-              <div className="gov-section">
-                {saveList.length === 0 ? (
-                  <div className="decision-empty">暂无历史存档。</div>
-                ) : (
-                  saveList.map((s) => {
-                    const isCurrent = sim?.sim_id === s.sim_id;
-                    const ts = s.updated_at ? new Date(s.updated_at).toLocaleString('zh-CN', { hour12: false }) : '';
-                    return (
-                      <div key={s.sim_id} className={`entity-card ${isCurrent ? 'focused' : ''}`}>
-                        <div className="entity-card-head">
-                          <strong>
-                            局号 {s.sim_id} {isCurrent ? '（当前）' : ''}
-                          </strong>
-                          <span className="muted-tag">{ts}</span>
-                        </div>
-                        <div className="row-bar" style={{ justifyContent: 'space-between' }}>
-                          <span className="muted-tag">
-                            种子 {s.seed} · {s.sea_name} · 第 {s.year} 年 {SEASON_CN[s.season]} (T{s.current_turn}) · 存活 {s.alive_nations}/{s.total_nations} 国
-                          </span>
-                          <div className="row-bar">
-                            <button
-                              type="button"
-                              className="btn-primary"
-                              disabled={isCurrent || loading}
-                              onClick={() => void loadSaveById(s.sim_id)}
-                            >
-                              {isCurrent ? '使用中' : '读取'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-secondary"
-                              disabled={isCurrent}
-                              onClick={() => void deleteSaveById(s.sim_id)}
-                            >
-                              删除
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <SavesModal
+        open={savesOpen}
+        saveList={saveList}
+        currentSimId={sim?.sim_id ?? null}
+        loading={loading}
+        onClose={() => setSavesOpen(false)}
+        onLoad={(id) => void loadSaveById(id)}
+        onDelete={(id) => void deleteSaveById(id)}
+      />
     </div>
   );
 };

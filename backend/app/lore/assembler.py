@@ -124,25 +124,30 @@ def assemble_monarch_messages(
     if retry_hint:
         user_parts.append(f"[上次未通过的原因，本次必须修正]\n{retry_hint}")
 
+    contract_lines: list[str] = [
+        "【要求与输出契约】",
+        "- policy 必选：farm / tax / pacify / recruit / fortify / trade 之一；recruit_ratio 为 0.0~0.5。",
+        "- diplomacy 可为空；每项 {\"action\":\"declare_war|propose_alliance|propose_peace|demand_vassal\",\"target_nation_id\":\"...\"}。",
+        "- attacks 可为空（最多 2 路，支持两路合击同一目标）；每项 {\"from_province_id\":\"...\",\"target_province_id\":\"...\",\"troops\":整数,\"is_naval\":布尔}，必须来自合法候选。切勿同回合对同一国既议和/结盟又出兵；若有宿敌或 kill_shot（仅剩 1 郡敌国），可果断多路合击。",
+        "- enact_law / repeal_law / build 可选，分别填候选列表里的英文 ID（如 \"conscription\"、\"armory\"）或 null。",
+    ]
+    if "captured_prisoners" in candidates_json:
+        contract_lines.append("- prisoner_action 可选：{\"hero_id\":\"...\",\"action\":\"recruit|execute|ransom\"} 或 null。")
+    if "poachable_heroes" in candidates_json:
+        contract_lines.append("- poach_hero_id 可选：花250钱策反敌国低忠名臣的 hero_id，或 null。")
+    if "council_proposal" in candidates_json:
+        contract_lines.append("- council_vote 本季会盟必答：\"yes\" / \"no\" / \"abstain\"。")
+    if "pending_pacts" in candidates_json:
+        contract_lines.append("- pact_response 可选：{\"pact_id\":\"...\",\"decision\":\"accept|reject\"} 答复他国密约。")
+    contract_lines.extend([
+        "- edict 必填，30 字以内现代大白话公开表态；memory 必填，1 句大白话记下本季核心盘算或恩怨（均严禁文言文）。",
+        "- secret_note 可选，{\"to\":\"nation_id\",\"text\":\"...\"} 或 null，可附带 pact：{\"kind\":\"joint_attack\",\"target\":\"第三方nation_id\"} 或 {\"kind\":\"non_aggression\"}；密信跨季送达，已有生效或待答复密约切勿重复发送。",
+        "只输出一行严格 JSON，不要代码块、不要解释：",
+        "{\"policy\":\"farm\",\"recruit_ratio\":0.25,\"diplomacy\":[],\"attacks\":[],\"enact_law\":null,\"repeal_law\":null,\"build\":null,\"edict\":\"...\",\"secret_note\":null,\"memory\":\"...\"}",
+    ])
     user_parts.append(
         f"【本季合法候选闭集（严禁超出以下 ID 与枚举）】\n{candidates_json}\n\n"
-        "【要求与输出契约】\n"
-        "- policy 必选，只能是 farm / tax / pacify / recruit / fortify / trade 之一。\n"
-        "- recruit_ratio 为 0.0 到 0.5 的小数。\n"
-        "- diplomacy 可为空数组；每项 {\"action\":\"declare_war|propose_alliance|propose_peace|demand_vassal\",\"target_nation_id\":\"...\"}。\n"
-        "- attacks 可为空数组（最多 2 路）；每项 {\"from_province_id\":\"...\",\"target_province_id\":\"...\",\"troops\":整数,\"is_naval\":布尔}，必须来自合法候选。\n"
-        "- enact_law 可选，填 can_enact_laws 里的一个法典 ID（如 \"conscription\"）或 null；repeal_law 可选，填 can_repeal_laws 里的 ID 或 null；build 可选，填 can_build 里的一个基建 ID（如 \"armory\"）或 null。\n"
-        "- prisoner_action 可选：若 captured_prisoners 非空，可填 {\"hero_id\":\"...\",\"action\":\"recruit|execute|ransom\"}（劝降/斩杀/索赎金350）或 null。\n"
-        "- poach_hero_id 可选：若 poachable_heroes 非空且国库>=250，可填其中一个 hero_id 花250钱重金策反敌国低忠诚名臣，或 null。\n"
-        "- council_vote 可选：若 council_proposal 非空（本季召开沧澜会盟），必须表态填 \"yes\"（赞成）/ \"no\"（反对）/ \"abstain\"（弃权），非会盟季填 null。\n"
-        "- edict 必填，30 字以内的本季公开表态，必须用大白话直接说清楚打算干什么（例：「先把国内动荡压下去，同时找东澜结盟防着大渊」），严禁文言文！\n"
-        "- secret_note 可选，给某一国的私密密信 {\"to\":\"nation_id\",\"text\":\"...\"} 或 null，必须用现代大白话直白沟通，严禁文言文！\n"
-        "  若想在密信中附带可追踪的私下密约提议，可加可选字段 pact：{\"to\":\"nation_id\",\"text\":\"...\",\"pact\":{\"kind\":\"joint_attack\",\"target\":\"第三方nation_id\"}}（提议两季内共击第三方）或 {\"kind\":\"non_aggression\"}（提议两季内互不侵犯）；\n"
-        "  注意：密信与密约提议需跨季由专使送达，对方要到下一季才会收到并答复，请耐心等待切勿心急！若本季简报已列出你与某国存在「当前生效密约」或「已发出待答复密约」，严禁重复向该国再发同类密约提议！\n"
-        "- pact_response 可选：若 pending_pacts 非空（有他国上季发来的密约提议），可填 {\"pact_id\":\"...\",\"decision\":\"accept|reject\"} 决定接受或拒绝，未答复视为默认拒绝。\n"
-        "- memory 必填，用 1 句现代大白话记下本季最核心的盘算、提防对象或恩怨（供下季回忆），严禁文言文！\n"
-        "只输出一行严格 JSON，不要代码块、不要解释：\n"
-        "{\"policy\":\"farm\",\"recruit_ratio\":0.25,\"diplomacy\":[],\"attacks\":[],\"enact_law\":null,\"repeal_law\":null,\"build\":null,\"edict\":\"...\",\"secret_note\":null,\"memory\":\"...\"}"
+        + "\n".join(contract_lines)
     )
 
     messages = [

@@ -148,6 +148,18 @@ def parse_monarch_order_json(
                 diplomacy.append(DiplomaticAction(action=act, target_nation_id=tid))  # type: ignore[arg-type]
 
     # Optional: attacks (strictly validated against closed-set land & naval target pairs)
+    # Also filter out contradictory attacks against nations we are proposing peace/alliance to this same turn
+    peace_or_ally_nations = {
+        da.target_nation_id
+        for da in diplomacy
+        if da.action in ("propose_peace", "propose_alliance")
+    }
+    target_owner_map: dict[str, str | None] = {}
+    for t in (candidates.get("land_targets") or []):
+        target_owner_map[t["target"]] = t.get("owner")
+    for t in (candidates.get("naval_targets") or []):
+        target_owner_map.setdefault(t["target"], t.get("owner"))
+
     land_pairs = {(t["from"], t["target"]) for t in (candidates.get("land_targets") or [])}
     naval_pairs = {(t["from"], t["target"]) for t in (candidates.get("naval_targets") or [])}
     attacks: list[AttackOrder] = []
@@ -162,6 +174,9 @@ def parse_monarch_order_json(
             elif (src, dst) in naval_pairs:
                 is_naval = True
             else:
+                continue
+            dst_owner = target_owner_map.get(dst)
+            if dst_owner and dst_owner in peace_or_ally_nations:
                 continue
             try:
                 troops = max(100, int(item.get("troops", 800)))
@@ -384,10 +399,50 @@ def _build_nation_brief(
         else ""
     )
 
+    # Grudge / Nemesis ledger line (high-priority emotional & narrative hook)
+    grudge_items = sorted(
+        ((oid, val) for oid, val in nation.grudges.items() if val >= 15 and oid in nation_by_id and nation_by_id[oid].is_alive),
+        key=lambda x: x[1],
+        reverse=True,
+    )
+    grudge_line = ""
+    if grudge_items:
+        g_parts: list[str] = []
+        for oid, val in grudge_items[:3]:
+            o_name = nation_by_id[oid].name
+            reasons = nation.grudge_reasons.get(oid, [])
+            r_str = f"（{'；'.join(reasons[-2:])}）" if reasons else ""
+            tag = "【死敌】" if val >= 40 else ""
+            g_parts.append(f"{tag}{o_name}({oid},仇恨{val}){r_str}")
+        grudge_line = f"血海深仇（宿敌账本）：{'；'.join(g_parts)}\n"
+
+    # Kill-shot endgame cue: adjacent 1-province enemies that can be eliminated now
+    kill_shot_parts: list[str] = []
+    seen_ks: set[str] = set()
+    for pid in owned:
+        for nb in sess.prov_static[pid].neighbors:
+            nb_pd = snap.provinces.get(nb)
+            if not nb_pd or not nb_pd.owner_id or nb_pd.owner_id == nation_id or nb_pd.owner_id in seen_ks:
+                continue
+            o_nat = nation_by_id.get(nb_pd.owner_id)
+            if not o_nat or not o_nat.is_alive or o_nat.province_count != 1:
+                continue
+            if diplo.get(o_nat.id) in ("allied", "truce", "vassal", "overlord"):
+                continue
+            seen_ks.add(o_nat.id)
+            kill_shot_parts.append(f"{o_nat.name}({o_nat.id})仅剩{sess.prov_static[nb].name}({nb},守军{nb_pd.garrison})")
+    kill_shot_line = (
+        f"【灭国战机】{'；'.join(kill_shot_parts)}——可集结多路合击一战灭国！\n"
+        if kill_shot_parts
+        else ""
+    )
+
     return (
         f"当前时间：第 {snap.year} 年 · {SEASON_CN[snap.season]}（第 {snap.turn} 季）| 当前时代：{snap.era}\n"
         f"{council_line}"
         f"{monarch_line}"
+        f"{grudge_line}"
+        f"{kill_shot_line}"
         f"本国：{nation.name}（{nation.archetype}）| 领土 {nation.province_count} 郡 | 总兵力 {nation.manpower} | "
         f"国库 {nation.treasury}（上季{nation.gold_delta:+d}） | 粮仓 {nation.food}（上季{nation.food_delta:+d}） | 平均控制力 {nation.control}% | 动荡度 {nation.unrest}%\n"
         f"麾下名臣：{heroes_str}\n"
@@ -400,6 +455,92 @@ def _build_nation_brief(
         f"本国郡县：{'；'.join(prov_lines)}\n"
         f"外交态势：{'；'.join(diplo_lines) or '暂无'}\n"
     )
+
+
+def _compact_candidates_for_llm(
+    sess: SimulationSession,
+    snap: Any,
+    nation_id: str,
+    cands: dict[str, Any],
+    max_land: int = 12,
+    max_naval: int = 4,
+) -> dict[str, Any]:
+    """
+    Build a high-signal, token-lean candidate payload for the LLM prompt without weakening
+    strict closed-set validation (parse_monarch_order_json still validates against full cands).
+    """
+    nation_by_id = {n.id: n for n in snap.nations}
+    nation = nation_by_id.get(nation_id)
+    diplo = snap.diplomacy.get(nation_id, {})
+    grudges = nation.grudges if nation else {}
+    naval_cap = 6 if (nation and nation.archetype == "东海海权岛国") else max_naval
+
+    def _select_targets(raw_targets: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for t in raw_targets:
+            owner = t.get("owner")
+            rel = diplo.get(owner, "neutral") if owner else "neutral"
+            if owner is not None and rel in ("allied", "truce", "vassal", "overlord"):
+                continue
+            src_pd = snap.provinces.get(t["from"])
+            my_g = src_pd.garrison if src_pd else 0
+            def_g = max(200, int(t.get("defender_garrison", 200)))
+            ratio = my_g / def_g
+            o_nat = nation_by_id.get(owner) if owner else None
+            is_kill_shot = bool(o_nat and o_nat.is_alive and o_nat.province_count == 1)
+            is_nemesis = bool(owner and grudges.get(owner, 0) >= 25)
+            is_war = rel == "war"
+
+            score = ratio * 10.0
+            if is_kill_shot:
+                score += 25.0
+            if is_nemesis:
+                score += 14.0
+            if is_war:
+                score += 10.0
+            if owner is None:
+                score += 8.0
+
+            compact_item: dict[str, Any] = {
+                "from": t["from"],
+                "target": t["target"],
+                "owner": owner,
+                "my_g": my_g,
+                "def_g": t["defender_garrison"],
+                "terrain": t["terrain"],
+            }
+            if is_kill_shot:
+                compact_item["kill_shot"] = True
+            if is_nemesis:
+                compact_item["nemesis"] = True
+            if is_war:
+                compact_item["at_war"] = True
+            scored.append((score, compact_item))
+
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return [item for _, item in scored[:cap]]
+
+    compact: dict[str, Any] = {
+        "policies": cands.get("policies", []),
+        "diplomatic_targets": cands.get("diplomatic_targets", []),
+        "land_targets": _select_targets(cands.get("land_targets") or [], max_land),
+        "naval_targets": _select_targets(cands.get("naval_targets") or [], naval_cap),
+    }
+    if cands.get("can_enact_laws"):
+        compact["can_enact_laws"] = cands.get("law_hints") or cands["can_enact_laws"]
+    if cands.get("can_repeal_laws"):
+        compact["can_repeal_laws"] = cands.get("repeal_hints") or cands["can_repeal_laws"]
+    if cands.get("can_build"):
+        compact["can_build"] = cands.get("build_hints") or cands["can_build"]
+    if cands.get("captured_prisoners"):
+        compact["captured_prisoners"] = cands["captured_prisoners"]
+    if cands.get("poachable_heroes"):
+        compact["poachable_heroes"] = cands["poachable_heroes"]
+    if cands.get("pending_pacts"):
+        compact["pending_pacts"] = cands["pending_pacts"]
+    if cands.get("council_proposal"):
+        compact["council_proposal"] = cands["council_proposal"]
+    return compact
 
 
 def iter_llm_quarter_events(
@@ -501,7 +642,8 @@ def iter_llm_quarter_events(
         t_n = time.perf_counter()
         cands = sess.build_candidates(snap_before, n.id)
         brief = _build_nation_brief(sess, n.id, store=active_store, scenario_id=scenario_id)
-        cands_json = json.dumps(cands, ensure_ascii=False)
+        compact_cands = _compact_candidates_for_llm(sess, snap_before, n.id, cands)
+        cands_json = json.dumps(compact_cands, ensure_ascii=False, separators=(",", ":"))
         priv_msgs = inbox.get(n.id, [])
 
         parsed_order: NationOrder | None = None
@@ -689,14 +831,25 @@ def iter_llm_quarter_events(
         else:
             err_msg = last_err or "未知失败"
             failures.append({"nation_id": n.id, "nation_name": n.name, "error": err_msg})
-            orders_override[n.id] = NationOrder(
-                nation_id=n.id,
-                policy="pacify",
-                recruit_ratio=0.0,
-                diplomacy=[],
-                attacks=[],
-                edict="",
-            )
+            rule_order = sess.mock_decide(snap_before, n, cands, rule_rng)
+            orders_override[n.id] = rule_order
+            fb_policy_cn = POLICY_CN.get(rule_order.policy, rule_order.policy)
+            fb_attacks = [
+                {
+                    "from_name": sess.prov_static[a.from_province_id].name,
+                    "target_name": sess.prov_static[a.target_province_id].name,
+                    "troops": a.troops,
+                    "is_naval": a.is_naval,
+                }
+                for a in rule_order.attacks
+            ]
+            fb_diplomacy = [
+                {
+                    "action_cn": DIPLO_CN.get(d.action, d.action),
+                    "target_name": nation_name_map.get(d.target_nation_id, d.target_nation_id),
+                }
+                for d in rule_order.diplomacy
+            ]
             err_card = {
                 "type": "nation_error",
                 "nation_id": n.id,
@@ -706,10 +859,29 @@ def iter_llm_quarter_events(
                 "profile": planned_meta["profile"],
                 "model": planned_meta["model"],
                 "elapsed_s": elapsed_s,
-                "error": err_msg,
+                "error": f"{err_msg}（已回退规则引擎代管：{fb_policy_cn}）",
+                "fallback": "rule",
+                "policy": rule_order.policy,
+                "policy_cn": fb_policy_cn,
+                "edict": rule_order.edict,
+                "attacks": fb_attacks,
+                "diplomacy": fb_diplomacy,
             }
             decision_cards.append(err_card)
             yield err_card
+            yield {
+                "type": "live_report",
+                "text": f"[规则代管] {n.name}模型调用失败，已由规则引擎接管：{fb_policy_cn}。",
+                "major": False,
+            }
+            for d in fb_diplomacy:
+                yield {"type": "live_report", "text": f"[规则代管] {n.name}向{d['target_name']}{d['action_cn']}！", "major": True}
+            for a in fb_attacks:
+                yield {
+                    "type": "live_report",
+                    "text": f"[规则代管] {n.name}从{a['from_name']}派 {a['troops']:,} 兵{'渡海' if a['is_naval'] else ''}进攻{a['target_name']}！",
+                    "major": True,
+                }
 
     setattr(sess, "_private_inbox", next_inbox)
 

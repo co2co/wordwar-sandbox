@@ -33,7 +33,11 @@ export type SceneAssetKey =
   | 'event_succession'
   | 'event_schism'
   | 'event_hero'
-  | 'event_narrative';
+  | 'event_narrative'
+  | 'event_elimination'
+  | 'event_capture_capital'
+  | 'event_nemesis'
+  | 'anthology_cover';
 
 const avatarImages = new Map<string, HTMLImageElement>();
 const uiImages = new Map<UiAssetKey, HTMLImageElement>();

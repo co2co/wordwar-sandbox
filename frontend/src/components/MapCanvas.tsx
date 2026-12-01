@@ -13,6 +13,7 @@ interface MapCanvasProps {
   leftInset: number;
   rightInset: number;
   battles?: BattleRecord[];
+  focusTarget?: { x: number; y: number; key: number } | null;
   onSelectProvince: (prov: Province | null) => void;
 }
 
@@ -26,15 +27,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   leftInset,
   rightInset,
   battles,
+  focusTarget,
   onSelectProvince,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 });
+  const transformRef = useRef(transform);
+  transformRef.current = transform;
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [assetVersion, setAssetVersion] = useState(0);
   const [animPhase, setAnimPhase] = useState(0);
+  const focusAnimRef = useRef<number | null>(null);
+  const focusPulseRef = useRef<{ x: number; y: number; until: number } | null>(null);
   const draggingRef = useRef<{ active: boolean; moved: boolean; startX: number; startY: number; origX: number; origY: number }>({
     active: false,
     moved: false,
@@ -66,6 +72,55 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     window.addEventListener('resize', fitToViewport);
     return () => window.removeEventListener('resize', fitToViewport);
   }, [fitToViewport]);
+
+  // Smooth camera pan & zoom toward highlighted event / battle coordinate
+  useEffect(() => {
+    if (!focusTarget) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+
+    if (focusAnimRef.current !== null) {
+      window.cancelAnimationFrame(focusAnimRef.current);
+      focusAnimRef.current = null;
+    }
+
+    const availW = Math.max(200, rect.width - leftInset - rightInset);
+    const availH = Math.max(200, rect.height - 58 - 56);
+    const centerX = leftInset + availW / 2;
+    const centerY = 58 + availH / 2;
+    const start = { ...transformRef.current };
+    const targetScale = Math.max(1.35, Math.min(1.9, Math.max(start.scale, 1.48)));
+    const targetX = centerX - focusTarget.x * targetScale;
+    const targetY = centerY - focusTarget.y * targetScale;
+    const startTs = performance.now();
+    const duration = 460;
+
+    focusPulseRef.current = { x: focusTarget.x, y: focusTarget.y, until: startTs + 3600 };
+
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startTs) / duration);
+      const ease = 1 - Math.pow(1 - t, 3);
+      setTransform({
+        x: start.x + (targetX - start.x) * ease,
+        y: start.y + (targetY - start.y) * ease,
+        scale: start.scale + (targetScale - start.scale) * ease,
+      });
+      if (t < 1) {
+        focusAnimRef.current = window.requestAnimationFrame(step);
+      } else {
+        focusAnimRef.current = null;
+      }
+    };
+    focusAnimRef.current = window.requestAnimationFrame(step);
+    return () => {
+      if (focusAnimRef.current !== null) {
+        window.cancelAnimationFrame(focusAnimRef.current);
+        focusAnimRef.current = null;
+      }
+    };
+  }, [focusTarget, leftInset, rightInset]);
 
   useEffect(() => {
     const ids = map.nations.map((n) => n.id);
@@ -122,6 +177,31 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       battles,
       animPhase,
     });
+
+    // Vermilion ink ripple pulse on focused highlight target
+    const pulse = focusPulseRef.current;
+    if (pulse) {
+      const now = performance.now();
+      if (now < pulse.until) {
+        const phase = ((now % 1100) / 1100);
+        const radius = 14 + phase * 44;
+        const alpha = (1 - phase) * 0.78;
+        ctx.save();
+        ctx.strokeStyle = `rgba(176, 46, 36, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = 2.6 / Math.max(0.7, transform.scale);
+        ctx.beginPath();
+        ctx.arc(pulse.x, pulse.y, radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(218, 165, 68, ${(alpha * 0.7).toFixed(3)})`;
+        ctx.lineWidth = 1.4 / Math.max(0.7, transform.scale);
+        ctx.beginPath();
+        ctx.arc(pulse.x, pulse.y, radius * 0.62, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        focusPulseRef.current = null;
+      }
+    }
     ctx.restore();
   }, [map, layer, showLabels, showRoutes, selectedProvinceId, selectedNationId, hoveredId, transform, battles, assetVersion, animPhase]);
 

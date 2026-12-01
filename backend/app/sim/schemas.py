@@ -172,6 +172,8 @@ class NationSnapshot(BaseModel):
     food_delta: int = 0
     reputation: int = 100
     monarch: MonarchProfile | None = None
+    grudges: dict[str, int] = Field(default_factory=dict)
+    grudge_reasons: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class ProvinceDynamic(BaseModel):

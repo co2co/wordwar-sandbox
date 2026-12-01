@@ -175,6 +175,14 @@ def get_chronicle_markdown(sim_id: str) -> dict:
     }
 
 
+@router.get("/{sim_id}/anthology")
+def get_simulation_anthology(sim_id: str) -> dict:
+    sess = REGISTRY.get(sim_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Simulation not found")
+    return sess.build_anthology()
+
+
 @router.post("/{sim_id}/fork", response_model=SimulationSummary)
 def fork_simulation(sim_id: str, req: SimulationForkRequest) -> SimulationSummary:
     sess = REGISTRY.get(sim_id)
