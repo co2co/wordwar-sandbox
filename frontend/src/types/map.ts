@@ -163,6 +163,7 @@ export interface BattleRecord {
   target_province_id: string;
   target_name: string;
   from_pos: [number, number];
+  extra_from_pos?: [number, number][];
   to_pos: [number, number];
   attacker_troops: number;
   defender_troops: number;

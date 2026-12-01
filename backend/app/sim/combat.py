@@ -261,6 +261,12 @@ def resolve_combat_phase(
                             nation_ids=[nid, def_id], major=True,
                         ))
 
+            extra_from_pos = [
+                list(sess.prov_static[p["atk"].from_province_id].center)
+                for p in prongs
+                if p is not lead_prong
+            ]
+
             battles.append(BattleRecord(
                 attacker_id=nid,
                 defender_id=def_id,
@@ -268,6 +274,7 @@ def resolve_combat_phase(
                 target_province_id=dst_pid,
                 target_name=dst_static.name,
                 from_pos=list(sess.prov_static[lead_prong["atk"].from_province_id].center),
+                extra_from_pos=extra_from_pos,
                 to_pos=list(dst_static.center),
                 attacker_troops=sent,
                 defender_troops=def_troops,

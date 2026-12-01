@@ -113,6 +113,7 @@ class BattleRecord(BaseModel):
     target_province_id: str
     target_name: str
     from_pos: list[float]
+    extra_from_pos: list[list[float]] = Field(default_factory=list)
     to_pos: list[float]
     attacker_troops: int
     defender_troops: int

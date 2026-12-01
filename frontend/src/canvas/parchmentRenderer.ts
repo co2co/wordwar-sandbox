@@ -217,66 +217,74 @@ function drawCastleIcon(ctx: CanvasRenderingContext2D, x: number, y: number, isC
 }
 
 function drawBattleArrow(ctx: CanvasRenderingContext2D, b: BattleRecord, animPhase = 0) {
-  const [x1, y1] = b.from_pos;
   const [x2, y2] = b.to_pos;
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const dist = Math.hypot(dx, dy);
-  if (dist < 10) return;
-
-  // Slight curve control point
-  const mx = (x1 + x2) * 0.5 - dy * 0.14;
-  const my = (y1 + y2) * 0.5 + dx * 0.14;
+  const origins: [number, number][] = [b.from_pos, ...(b.extra_from_pos ?? [])];
 
   const strokeColor = b.is_naval
     ? (b.captured ? '#1c5d85' : 'rgba(28, 93, 133, 0.72)')
     : (b.captured ? '#b82d20' : 'rgba(138, 62, 42, 0.72)');
 
   ctx.save();
-  // Soft luminous under-glow for marching route
-  ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  ctx.quadraticCurveTo(mx, my, x2, y2);
-  ctx.strokeStyle = b.is_naval ? 'rgba(216, 240, 250, 0.45)' : 'rgba(255, 232, 184, 0.45)';
-  ctx.lineWidth = b.captured ? 6.0 : 4.2;
-  ctx.stroke();
+  let drewAny = false;
+  origins.forEach(([x1, y1], idx) => {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 10) return;
+    drewAny = true;
 
-  ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  ctx.quadraticCurveTo(mx, my, x2, y2);
-  ctx.strokeStyle = strokeColor;
-  ctx.lineWidth = b.captured ? 3.2 : 2.1;
-  if (!b.captured) {
-    ctx.setLineDash([7, 5]);
-    ctx.lineDashOffset = -(animPhase * 28);
-  }
-  ctx.stroke();
+    // Slight curve control point (alternate slight bend for extra prongs so converging arrows stay distinct)
+    const bend = idx === 0 ? 0.14 : (idx % 2 === 1 ? -0.14 : 0.18);
+    const mx = (x1 + x2) * 0.5 - dy * bend;
+    const my = (y1 + y2) * 0.5 + dx * bend;
 
-  // Animated marching gold spark along curve
-  const t = (animPhase * 0.45) % 1;
-  const inv = 1 - t;
-  const sx = inv * inv * x1 + 2 * inv * t * mx + t * t * x2;
-  const sy = inv * inv * y1 + 2 * inv * t * my + t * t * y2;
-  ctx.setLineDash([]);
-  ctx.beginPath();
-  ctx.arc(sx, sy, b.captured ? 3.4 : 2.5, 0, Math.PI * 2);
-  ctx.fillStyle = '#fff5cc';
-  ctx.fill();
+    // Soft luminous under-glow for marching route
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.quadraticCurveTo(mx, my, x2, y2);
+    ctx.strokeStyle = b.is_naval ? 'rgba(216, 240, 250, 0.45)' : 'rgba(255, 232, 184, 0.45)';
+    ctx.lineWidth = b.captured ? 6.0 : 4.2;
+    ctx.stroke();
 
-  // Arrowhead at target
-  const angle = Math.atan2(y2 - my, x2 - mx);
-  const headLen = b.captured ? 12 : 9;
-  ctx.beginPath();
-  ctx.moveTo(x2, y2);
-  ctx.lineTo(x2 - headLen * Math.cos(angle - 0.42), y2 - headLen * Math.sin(angle - 0.42));
-  ctx.lineTo(x2 - headLen * Math.cos(angle + 0.42), y2 - headLen * Math.sin(angle + 0.42));
-  ctx.closePath();
-  ctx.fillStyle = strokeColor;
-  ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.quadraticCurveTo(mx, my, x2, y2);
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = b.captured ? 3.2 : 2.1;
+    if (!b.captured) {
+      ctx.setLineDash([7, 5]);
+      ctx.lineDashOffset = -(animPhase * 28);
+    }
+    ctx.stroke();
 
-  // Pulsing beacon ring on captured city
-  if (b.captured) {
+    // Animated marching gold spark along curve
+    const t = (animPhase * 0.45 + idx * 0.18) % 1;
+    const inv = 1 - t;
+    const sx = inv * inv * x1 + 2 * inv * t * mx + t * t * x2;
+    const sy = inv * inv * y1 + 2 * inv * t * my + t * t * y2;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(sx, sy, b.captured ? 3.4 : 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#fff5cc';
+    ctx.fill();
+
+    // Arrowhead at target
+    const angle = Math.atan2(y2 - my, x2 - mx);
+    const headLen = b.captured ? 12 : 9;
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - headLen * Math.cos(angle - 0.42), y2 - headLen * Math.sin(angle - 0.42));
+    ctx.lineTo(x2 - headLen * Math.cos(angle + 0.42), y2 - headLen * Math.sin(angle + 0.42));
+    ctx.closePath();
+    ctx.fillStyle = strokeColor;
+    ctx.fill();
+  });
+
+  // Pulsing beacon ring on captured city (drawn once at target)
+  if (drewAny && b.captured) {
     const pulse = (animPhase * 0.8) % 1;
+    ctx.setLineDash([]);
     ctx.beginPath();
     ctx.arc(x2, y2, 7.5 + pulse * 10, 0, Math.PI * 2);
     ctx.strokeStyle = `rgba(214, 150, 44, ${(1 - pulse) * 0.78})`;

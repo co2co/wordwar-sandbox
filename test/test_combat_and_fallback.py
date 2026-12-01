@@ -68,6 +68,7 @@ def test_multi_prong_attack_merges_troops_and_captures():
     battle = matching_battles[0]
     assert battle.attacker_troops == 4000
     assert battle.from_province_id == src1  # lead prong has 2200 > 1800
+    assert len(battle.extra_from_pos) == 1
     assert battle.captured is True
     assert new_snap.provinces[dst_pid].owner_id == atk_nid
     assert any("2路合击" in ev.text for ev in new_snap.events if ev.kind == "capture")
