@@ -21,23 +21,67 @@ interface ProfileCfg {
   max_tokens: number;
   think: string;
   timeout?: number;
+  retries?: number;
+  fallback_profiles?: string[];
 }
 
 interface EntityBinding {
   same_llm: boolean;
   profile: string;
+  model?: string | null;
   temperature: number | null;
   max_tokens: number | null;
   think: string | null;
+}
+
+interface ModelDetail {
+  id: string;
+  name?: string;
+  credit_multiplier?: number | null;
+  promo_badge?: string;
+  context_window?: number;
+  max_tokens?: number;
+}
+
+interface WorkBuddyRegionStatus {
+  signed_in: boolean;
+  account_count: number;
+  accounts: {
+    id: string;
+    label: string;
+    domain: string;
+    available: boolean;
+    status: string;
+    cooldown_until_ms: number;
+    expires_at_ms: number;
+  }[];
+  cached_model_count: number;
+  models: ModelDetail[];
+}
+
+interface WorkBuddyStatus {
+  at_rest_decryption_available: boolean;
+  regions: Record<string, WorkBuddyRegionStatus>;
 }
 
 interface PublicConfig {
   main_profile: string;
   profiles: Record<string, ProfileCfg>;
   entities: Record<string, EntityBinding>;
-  resolved: Record<string, { profile: string; model: string; inherited: boolean; temperature: number; max_tokens: number; think: string }>;
+  resolved: Record<string, { profile: string; model: string; model_override?: string | null; inherited: boolean; temperature: number; max_tokens: number; think: string }>;
   usage: Record<string, string[]>;
   locked: Record<string, boolean>;
+}
+
+function formatModelLabel(m: ModelDetail): string {
+  const parts: string[] = [];
+  if (m.credit_multiplier !== undefined && m.credit_multiplier !== null) {
+    parts.push(m.credit_multiplier === 0 ? 'x0 免费' : `x${m.credit_multiplier}`);
+  }
+  if (m.promo_badge) {
+    parts.push(m.promo_badge);
+  }
+  return parts.length > 0 ? `${m.id} [${parts.join(' · ')}]` : m.id;
 }
 
 interface LoreEntry {
@@ -63,7 +107,10 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
 }) => {
   const [tab, setTab] = useState<GovTab>(initialTab);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [availableModels, setAvailableModels] = useState<ModelDetail[]>([]);
+  const [profileModelsMap, setProfileModelsMap] = useState<Record<string, ModelDetail[]>>({});
+  const [wbStatus, setWbStatus] = useState<WorkBuddyStatus | null>(null);
+  const [wbBusy, setWbBusy] = useState(false);
   const onConfigUpdatedRef = useRef(onConfigUpdated);
   onConfigUpdatedRef.current = onConfigUpdated;
   const selectedProfileRef = useRef('');
@@ -137,6 +184,7 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
       nextDrafts[e] = data.entities[e] ?? {
         same_llm: true,
         profile: data.main_profile,
+        model: null,
         temperature: null,
         max_tokens: null,
         think: null,
@@ -146,6 +194,26 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
     const mp = data.profiles[data.main_profile];
     onConfigUpdatedRef.current?.(`${data.main_profile} (${mp?.model ?? ''})`, data.resolved);
   }, [nations]);
+
+  const loadWorkBuddyStatus = useCallback(async (forceScan = false) => {
+    try {
+      const r = await fetch(`/api/workbuddy/status?force_scan=${forceScan ? 'true' : 'false'}`);
+      if (!r.ok) return;
+      const data: WorkBuddyStatus = await r.json();
+      setWbStatus(data);
+      setProfileModelsMap((prev) => {
+        const next = { ...prev };
+        for (const [reg, info] of Object.entries(data.regions || {})) {
+          if (info.models && info.models.length > 0) {
+            next[`workbuddy-${reg}`] = info.models;
+          }
+        }
+        return next;
+      });
+    } catch {
+      // 忽略诊断探测异常
+    }
+  }, []);
 
   const loadSoulMemory = useCallback(async (nid: string) => {
     const [rSoul, rMem] = await Promise.all([
@@ -177,8 +245,33 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
     if (!open) return;
     setStatusMsg(null);
     void loadConfig();
+    void loadWorkBuddyStatus(false);
     void loadLore();
-  }, [open, loadConfig, loadLore]);
+  }, [open, loadConfig, loadWorkBuddyStatus, loadLore]);
+
+  // 实体页打开时，为尚未缓存目录的 workbuddy:// 接入点自动拉取一次模型目录
+  useEffect(() => {
+    if (!open || tab !== 'entities' || !cfg) return;
+    for (const [pname, pcfg] of Object.entries(cfg.profiles)) {
+      if (pcfg.base_url.toLowerCase().startsWith('workbuddy://') && !(profileModelsMap[pname]?.length)) {
+        void (async () => {
+          try {
+            const r = await fetch('/api/config/models', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ base_url: pcfg.base_url, api_key: pcfg.api_key, profile_name: pname }),
+            });
+            const d = await r.json();
+            if (d.ok && Array.isArray(d.model_details) && d.model_details.length > 0) {
+              setProfileModelsMap((prev) => ({ ...prev, [pname]: d.model_details }));
+            }
+          } catch {
+            // 静默忽略，用户可手动点拉取
+          }
+        })();
+      }
+    }
+  }, [open, tab, cfg, profileModelsMap]);
 
   useEffect(() => {
     if (!open) return;
@@ -270,13 +363,61 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
     });
     const d = await r.json();
     if (d.ok && Array.isArray(d.models)) {
-      setAvailableModels(d.models);
+      const details: ModelDetail[] = Array.isArray(d.model_details) && d.model_details.length > 0
+        ? d.model_details
+        : d.models.map((id: string) => ({ id }));
+      setAvailableModels(details);
+      if (selectedProfile) {
+        setProfileModelsMap((prev) => ({ ...prev, [selectedProfile]: details }));
+      }
       if (d.models.length > 0 && !d.models.includes(profForm.model)) {
         setProfForm((prev) => ({ ...prev, model: d.models[0] }));
       }
       setStatusMsg(`${d.message}，已自动同步模型名，可直接选择并保存`);
     } else {
       setStatusMsg(d.message || '拉取模型失败');
+    }
+  };
+
+  const handleSyncWorkBuddy = async (setMain: boolean) => {
+    setWbBusy(true);
+    setStatusMsg('正在扫描本机 WorkBuddy 登录态并同步实时模型目录...');
+    try {
+      const r = await fetch('/api/workbuddy/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          region: 'auto',
+          set_main: setMain,
+          apply_free_to_light_entities: true,
+        }),
+      });
+      const d = await r.json();
+      if (d.ok) {
+        const firstProfile = Array.isArray(d.profiles_updated) ? d.profiles_updated[0] : undefined;
+        if (d.models_by_region) {
+          setProfileModelsMap((prev) => {
+            const next = { ...prev };
+            for (const [reg, list] of Object.entries(d.models_by_region as Record<string, ModelDetail[]>)) {
+              next[`workbuddy-${reg}`] = list;
+            }
+            return next;
+          });
+          const firstReg = Array.isArray(d.synced_regions) ? d.synced_regions[0] : undefined;
+          if (firstReg && d.models_by_region[firstReg]) {
+            setAvailableModels(d.models_by_region[firstReg]);
+          }
+        }
+        setStatusMsg(`[已同步] ${d.message}`);
+        await loadConfig(firstProfile);
+        await loadWorkBuddyStatus(false);
+      } else {
+        setStatusMsg(`[未同步] ${d.message || d.detail || r.status}`);
+      }
+    } catch (err) {
+      setStatusMsg(`[失败] WorkBuddy 同步异常：${String(err)}`);
+    } finally {
+      setWbBusy(false);
     }
   };
 
@@ -416,6 +557,47 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
         <div className="modal-body">
           {tab === 'profiles' && cfg && (
             <div className="gov-section">
+              <div className="entity-card" style={{ marginBottom: 10 }}>
+                <div className="entity-card-head">
+                  <strong>本机 WorkBuddy 多账号 LLM 池（只读复用，零密钥落盘）</strong>
+                  <span className="muted-tag">
+                    {wbStatus
+                      ? `国区(cn): ${wbStatus.regions.cn?.account_count ?? 0} 账号 · 国际(global): ${wbStatus.regions.global?.account_count ?? 0} 账号`
+                      : '正在探测本机登录态...'}
+                  </span>
+                </div>
+                {wbStatus && (
+                  <div className="muted-tag" style={{ marginBottom: 6 }}>
+                    {(['cn', 'global'] as const).map((reg) => {
+                      const info = wbStatus.regions[reg];
+                      if (!info || !info.signed_in) return null;
+                      const accText = info.accounts
+                        .map((a) => `${a.label}(${a.available ? '可用' : a.status})`)
+                        .join(' / ');
+                      return (
+                        <div key={reg}>
+                          [{reg}] 账号：{accText} · 已缓存模型：{info.cached_model_count}
+                        </div>
+                      );
+                    })}
+                    {!wbStatus.regions.cn?.signed_in && !wbStatus.regions.global?.signed_in && (
+                      <div>未检测到本机已登录 WorkBuddy 账号（请先在本机 WorkBuddy 客户端登录）</div>
+                    )}
+                  </div>
+                )}
+                <div className="row-bar">
+                  <button type="button" className="btn-secondary" disabled={wbBusy} onClick={() => void loadWorkBuddyStatus(true)}>
+                    刷新登录态
+                  </button>
+                  <button type="button" className="btn-secondary" disabled={wbBusy} onClick={() => void handleSyncWorkBuddy(false)}>
+                    同步 WorkBuddy 接入点
+                  </button>
+                  <button type="button" className="btn-primary" disabled={wbBusy} onClick={() => void handleSyncWorkBuddy(true)}>
+                    同步并设为主 LLM
+                  </button>
+                </div>
+              </div>
+
               <div className="row-bar">
                 <label>选择档案：</label>
                 <select
@@ -424,7 +606,7 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
                     const name = e.target.value;
                     selectedProfileRef.current = name;
                     setSelectedProfile(name);
-                    setAvailableModels([]);
+                    setAvailableModels(profileModelsMap[name] || []);
                     if (cfg.profiles[name]) setProfForm(cfg.profiles[name]);
                   }}
                 >
@@ -458,6 +640,17 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
                     <option value="on">on（开启思考）</option>
                   </select>
                 </label>
+                <label>容灾回退档案 (Fallback)
+                  <select
+                    value={(profForm.fallback_profiles && profForm.fallback_profiles[0]) || ''}
+                    onChange={(e) => setProfForm({ ...profForm, fallback_profiles: e.target.value ? [e.target.value] : [] })}
+                  >
+                    <option value="">无自动回退</option>
+                    {profileNames.filter((n) => n !== selectedProfile).map((n) => (
+                      <option key={n} value={n}>{n}</option>
+                    ))}
+                  </select>
+                </label>
               </div>
 
               <div className="row-bar">
@@ -467,7 +660,7 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
                     value={profForm.model}
                     onChange={(e) => setProfForm({ ...profForm, model: e.target.value })}
                   >
-                    {availableModels.map((m) => <option key={m} value={m}>{m}</option>)}
+                    {availableModels.map((m) => <option key={m.id} value={m.id}>{formatModelLabel(m)}</option>)}
                   </select>
                 )}
                 <button type="button" className="btn-secondary" onClick={handleTestProfile}>测试此档案连接</button>
@@ -493,19 +686,20 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
           {tab === 'entities' && cfg && (
             <div className="gov-section">
               <div className="muted-tag">
-                取消勾选「继承主 LLM」即可在下拉框中为国家指定独立云端/本地档案，或选择「【规则】内置引擎」免 LLM 秒速托管，便于做少国 LLM 逆袭与提速推演。
+                支持「单接入点 + 实体级模型覆写」：即使保持「继承主 LLM」，也可直接在模型下拉框为单个实体切换该接入点下的任意模型；取消勾选可指定独立档案或「【规则】内置引擎」。
               </div>
               <div className="entity-cards">
                 {entityList.map((ent) => {
-                  const b = draftBindings[ent.id] ?? { same_llm: true, profile: cfg.main_profile, temperature: null, max_tokens: null, think: null };
+                  const b = draftBindings[ent.id] ?? { same_llm: true, profile: cfg.main_profile, model: null, temperature: null, max_tokens: null, think: null };
                   const res = cfg.resolved[ent.id];
                   const isFocused = focusEntityId === ent.id;
                   const isRuleMode = !b.same_llm && b.profile === '__rule__';
-                  const targetProfObj = isRuleMode
-                    ? null
-                    : cfg.profiles[b.same_llm ? cfg.main_profile : b.profile];
+                  const targetProfName = b.same_llm ? cfg.main_profile : b.profile;
+                  const targetProfObj = isRuleMode ? null : cfg.profiles[targetProfName];
+                  const catalogForTarget = isRuleMode ? [] : (profileModelsMap[targetProfName] || []);
                   const effTempHint = targetProfObj ? `Temp(档案 ${targetProfObj.temperature})` : '规则模式';
                   const effThinkHint = targetProfObj ? `Think(档案:${targetProfObj.think})` : '规则模式';
+                  const effModelHint = targetProfObj ? `继承默认模型 (${targetProfObj.model})` : '规则模式';
                   return (
                     <div key={ent.id} className={`entity-card ${isFocused ? 'focused' : ''}`}>
                       <div className="entity-card-head">
@@ -514,7 +708,7 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
                           {res
                             ? res.profile === '【规则】'
                               ? '内置规则托管（免 LLM）'
-                              : `${res.inherited ? '继承主 LLM' : '独立档案'}：${res.profile} · ${res.model} · T=${res.temperature} · think:${res.think}`
+                              : `${res.inherited ? '继承主 LLM' : '独立档案'}：${res.profile} · ${res.model}${res.model_override ? ' (覆写)' : ''} · T=${res.temperature} · think:${res.think}`
                             : ent.id}
                         </span>
                       </div>
@@ -530,13 +724,33 @@ export const GovernanceModal: React.FC<GovernanceModalProps> = ({
                         <select
                           disabled={b.same_llm}
                           value={b.profile}
-                          onChange={(e) => setDraftBindings({ ...draftBindings, [ent.id]: { ...b, profile: e.target.value } })}
+                          onChange={(e) => setDraftBindings({ ...draftBindings, [ent.id]: { ...b, profile: e.target.value, model: null } })}
                         >
                           {ent.group === 'nation' && (
                             <option value="__rule__">【规则】内置引擎（免LLM）</option>
                           )}
                           {profileNames.map((pn) => <option key={pn} value={pn}>{pn}</option>)}
                         </select>
+                        {catalogForTarget.length > 0 ? (
+                          <select
+                            disabled={isRuleMode}
+                            value={b.model ?? ''}
+                            onChange={(e) => setDraftBindings({ ...draftBindings, [ent.id]: { ...b, model: e.target.value || null } })}
+                          >
+                            <option value="">{effModelHint}</option>
+                            {catalogForTarget.map((m) => (
+                              <option key={m.id} value={m.id}>{formatModelLabel(m)}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            placeholder={effModelHint}
+                            disabled={isRuleMode}
+                            value={b.model ?? ''}
+                            onChange={(e) => setDraftBindings({ ...draftBindings, [ent.id]: { ...b, model: e.target.value.trim() || null } })}
+                          />
+                        )}
                         <input
                           type="number"
                           step="0.05"

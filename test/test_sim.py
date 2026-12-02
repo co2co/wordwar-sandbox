@@ -78,7 +78,7 @@ def test_mock_decide_peace_targets_strongest_and_no_attack_on_peace_target():
     sess = SimulationSession(m)
     snap = sess.latest.model_copy(deep=True)
 
-    # Pick a nation with at least 2 neighboring nations
+    # Pick or construct a nation with at least 2 neighboring nations
     actor = None
     neighbor_nations: list[str] = []
     for n in snap.nations:
@@ -92,6 +92,14 @@ def test_mock_decide_peace_targets_strongest_and_no_attack_on_peace_target():
             actor = n
             neighbor_nations = owners[:2]
             break
+    if actor is None:
+        actor = snap.nations[0]
+        cap_nbs = [nb for nb in sess.prov_static[actor.capital_province_id].neighbors if nb in snap.provinces]
+        assert len(cap_nbs) >= 2
+        n_a, n_b = snap.nations[1].id, snap.nations[2].id
+        snap.provinces[cap_nbs[0]].owner_id = n_a
+        snap.provinces[cap_nbs[1]].owner_id = n_b
+        neighbor_nations = [n_a, n_b]
     assert actor is not None and len(neighbor_nations) == 2
 
     strong_id, weak_id = neighbor_nations[0], neighbor_nations[1]
@@ -138,7 +146,7 @@ def test_combat_phase_blocks_attacks_after_same_turn_truce():
     sess = SimulationSession(m)
     snap = sess.latest
 
-    # Find an adjacent province pair owned by two different nations
+    # Find or construct an adjacent province pair owned by two different nations
     pair = None
     for pid, pd in snap.provinces.items():
         if pd.owner_id is None:
@@ -150,6 +158,11 @@ def test_combat_phase_blocks_attacks_after_same_turn_truce():
                 break
         if pair:
             break
+    if pair is None:
+        n1_cap = snap.nations[0].capital_province_id
+        nb_pid = next(nb for nb in sess.prov_static[n1_cap].neighbors if nb in snap.provinces)
+        snap.provinces[nb_pid].owner_id = snap.nations[1].id
+        pair = (n1_cap, snap.nations[0].id, nb_pid, snap.nations[1].id)
     assert pair is not None
     src_pid, n1_id, dst_pid, n2_id = pair
 

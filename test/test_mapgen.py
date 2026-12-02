@@ -14,6 +14,8 @@ def test_generate_map_determinism_and_speed():
     assert m1.seed == m2.seed
     assert len(m1.provinces) == len(m2.provinces)
     assert len(m1.nations) == 7
+    assert all(n.province_count == 1 for n in m1.nations)
+    assert all(sum(1 for p in m1.provinces if p.owner_id == n.id) == 1 for n in m1.nations)
     assert m1.generation_ms < 2500.0, f"Map generation too slow: {m1.generation_ms}ms"
     assert [p.id for p in m1.provinces] == [p.id for p in m2.provinces]
 

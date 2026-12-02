@@ -22,6 +22,7 @@ import {
   TIER_CN,
   TRAIT_CN,
 } from './constants/gameMeta';
+import { useNarration } from './hooks/useNarration';
 import type {
   LayerMode,
   MapGraph,
@@ -29,18 +30,6 @@ import type {
   SimulationSummary,
   TurnSnapshot,
 } from './types/map';
-
-type TTSStatus = 'idle' | 'loading' | 'playing' | 'error';
-
-interface TTSQueueItem {
-  id: string;
-  kind: 'secret_note' | 'chronicle';
-  label: string;
-  text: string;
-  entityId?: string;
-  voiceOverride?: string;
-  nationId?: string;
-}
 
 export const App: React.FC = () => {
   const [sim, setSim] = useState<SimulationSummary | null>(null);
@@ -141,210 +130,47 @@ export const App: React.FC = () => {
       return 'zh-CN-YunjianNeural';
     }
   });
-  const [ttsStatus, setTtsStatus] = useState<TTSStatus>('idle');
-  const [ttsError, setTtsError] = useState<string | null>(null);
-  const [activeTtsItem, setActiveTtsItem] = useState<TTSQueueItem | null>(null);
-  const [ttsQueueCount, setTtsQueueCount] = useState<number>(0);
-
   const simRef = useRef<SimulationSummary | null>(null);
   simRef.current = sim;
+  const activeSimIdRef = useRef<string | null>(null);
+  activeSimIdRef.current = sim?.sim_id ?? null;
   const autoRunRef = useRef(false);
   autoRunRef.current = autoRunning;
   const ttsEnabledRef = useRef(ttsEnabled);
   ttsEnabledRef.current = ttsEnabled;
   const voiceMasterEnabledRef = useRef(voiceMasterEnabled);
   voiceMasterEnabledRef.current = voiceMasterEnabled;
-  const voiceVolumeRef = useRef(voiceVolume);
-  voiceVolumeRef.current = voiceVolume;
   const secretTtsEnabledRef = useRef(secretTtsEnabled);
   secretTtsEnabledRef.current = secretTtsEnabled;
   const bgmRef = useRef<RetroSanguoBgm | null>(null);
   const ttsVoiceRef = useRef(ttsVoice);
   ttsVoiceRef.current = ttsVoice;
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioUrlRef = useRef<string | null>(null);
-  const ttsAbortRef = useRef<AbortController | null>(null);
-  const ttsSeqRef = useRef(0);
-  const ttsQueueRef = useRef<TTSQueueItem[]>([]);
-  const ttsProcessingRef = useRef(false);
-  const ttsPlayResolveRef = useRef<(() => void) | null>(null);
 
-  const ttsBusy =
-    ttsStatus === 'loading' ||
-    ttsStatus === 'playing' ||
-    ttsQueueCount > 0 ||
-    activeTtsItem !== null;
+  const {
+    enqueueStep,
+    flushAndStop,
+    stop: stopTts,
+    waitForIdle,
+    presenting,
+    speaking,
+    activeItem: activeTtsItem,
+    queueCount: ttsQueueCount,
+    ttsStatus,
+    ttsError,
+  } = useNarration({
+    enabled: voiceMasterEnabled,
+    volume: voiceVolume,
+  });
 
-  const stopTts = useCallback(() => {
-    ttsSeqRef.current += 1;
-    ttsQueueRef.current = [];
-    ttsProcessingRef.current = false;
-    if (ttsAbortRef.current) {
-      ttsAbortRef.current.abort();
-      ttsAbortRef.current = null;
-    }
-    if (ttsPlayResolveRef.current) {
-      const resolve = ttsPlayResolveRef.current;
-      ttsPlayResolveRef.current = null;
-      resolve();
-    }
-    if (audioRef.current) {
-      audioRef.current.onended = null;
-      audioRef.current.onerror = null;
-      audioRef.current.pause();
-      try {
-        audioRef.current.currentTime = 0;
-      } catch {
-        // ignore if audio not ready
-      }
-      audioRef.current.removeAttribute('src');
-    }
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current);
-      audioUrlRef.current = null;
-    }
-    setActiveTtsItem(null);
-    setTtsQueueCount(0);
-    setTtsStatus('idle');
-    setTtsError(null);
-  }, []);
-
-  const drainTtsQueue = useCallback(async () => {
-    if (ttsProcessingRef.current) return;
-    ttsProcessingRef.current = true;
-    const seq = ttsSeqRef.current;
-
-    try {
-      while (ttsQueueRef.current.length > 0 && seq === ttsSeqRef.current) {
-        const item = ttsQueueRef.current.shift()!;
-        setActiveTtsItem(item);
-        setTtsQueueCount(ttsQueueRef.current.length);
-        setTtsStatus('loading');
-        setTtsError(null);
-
-        const controller = new AbortController();
-        ttsAbortRef.current = controller;
-
-        try {
-          const payload: Record<string, string> = { text: item.text };
-          if (item.entityId) payload.entity_id = item.entityId;
-          if (item.voiceOverride) payload.voice = item.voiceOverride;
-
-          const resp = await fetch('/api/tts/speak', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-            signal: controller.signal,
-          });
-          if (!resp.ok) {
-            let detail = `HTTP ${resp.status}`;
-            try {
-              const errJson = await resp.json();
-              if (errJson?.detail) detail = String(errJson.detail);
-            } catch {
-              // ignore non-json error body
-            }
-            throw new Error(detail);
-          }
-
-          const blob = await resp.blob();
-          if (seq !== ttsSeqRef.current) break;
-
-          const url = URL.createObjectURL(blob);
-          audioUrlRef.current = url;
-          if (!audioRef.current) {
-            audioRef.current = new Audio();
-          }
-          const audio = audioRef.current;
-
-          await new Promise<void>((resolve, reject) => {
-            const cleanup = () => {
-              audio.onended = null;
-              audio.onerror = null;
-              if (ttsPlayResolveRef.current === finish) {
-                ttsPlayResolveRef.current = null;
-              }
-              if (audioUrlRef.current === url) {
-                URL.revokeObjectURL(url);
-                audioUrlRef.current = null;
-              }
-            };
-            const finish = () => {
-              cleanup();
-              resolve();
-            };
-            ttsPlayResolveRef.current = finish;
-            audio.onended = finish;
-            audio.onerror = () => {
-              cleanup();
-              reject(new Error('音频播放失败'));
-            };
-            audio.src = url;
-            audio.volume = voiceMasterEnabledRef.current
-              ? Math.max(0, Math.min(1, voiceVolumeRef.current / 100))
-              : 0;
-            audio
-              .play()
-              .then(() => {
-                if (seq !== ttsSeqRef.current) {
-                  audio.pause();
-                  finish();
-                  return;
-                }
-                setTtsStatus('playing');
-              })
-              .catch((playErr) => {
-                cleanup();
-                reject(playErr);
-              });
-          });
-        } catch (err) {
-          if (err instanceof DOMException && err.name === 'AbortError') break;
-          if (seq !== ttsSeqRef.current) break;
-          setTtsError(err instanceof Error ? err.message : '语音朗读失败');
-          if (ttsQueueRef.current.length === 0) {
-            setTtsStatus('error');
-          }
-        } finally {
-          if (ttsAbortRef.current === controller) {
-            ttsAbortRef.current = null;
-          }
-        }
-      }
-    } finally {
-      if (seq === ttsSeqRef.current) {
-        ttsProcessingRef.current = false;
-        setActiveTtsItem(null);
-        setTtsQueueCount(0);
-        setTtsStatus((prev) => (prev === 'error' ? 'error' : 'idle'));
-      }
-    }
-  }, []);
-
-  const enqueueTts = useCallback(
-    (item: TTSQueueItem, interrupt = false) => {
-      if (!voiceMasterEnabledRef.current) return;
-      const trimmed = item.text.trim();
-      if (!trimmed) return;
-      if (interrupt) {
-        stopTts();
-      }
-      ttsQueueRef.current.push({ ...item, text: trimmed });
-      setTtsQueueCount(ttsQueueRef.current.length);
-      if (!ttsProcessingRef.current) {
-        setTtsStatus('loading');
-        void drainTtsQueue();
-      }
-    },
-    [stopTts, drainTtsQueue],
-  );
+  const ttsBusy = presenting || speaking;
 
   const speakChronicle = useCallback(
     (text: string, voiceOverride?: string, interrupt = true) => {
+      if (!voiceMasterEnabledRef.current) return;
       const trimmed = text.trim();
       if (!trimmed) return;
       const chosenVoice = voiceOverride ?? ttsVoiceRef.current;
-      enqueueTts(
+      enqueueStep(
         {
           id: `chronicle-${Date.now()}`,
           kind: 'chronicle',
@@ -353,17 +179,18 @@ export const App: React.FC = () => {
           entityId: 'chronicler',
           voiceOverride: chosenVoice,
         },
-        interrupt,
+        { interrupt },
       );
     },
-    [enqueueTts],
+    [enqueueStep],
   );
 
   const speakSecretNote = useCallback(
     (nationId: string, nationName: string, toName: string, noteText: string, interrupt = false) => {
+      if (!voiceMasterEnabledRef.current) return;
       const cleaned = noteText.trim();
       if (!cleaned) return;
-      enqueueTts(
+      enqueueStep(
         {
           id: `secret-${nationId}-${Date.now()}`,
           kind: 'secret_note',
@@ -372,10 +199,10 @@ export const App: React.FC = () => {
           entityId: nationId,
           nationId,
         },
-        interrupt,
+        { interrupt },
       );
     },
-    [enqueueTts],
+    [enqueueStep],
   );
 
   useEffect(() => {
@@ -384,12 +211,7 @@ export const App: React.FC = () => {
     } catch {
       // ignore storage errors
     }
-    if (!voiceMasterEnabled) {
-      stopTts();
-    } else if (audioRef.current) {
-      audioRef.current.volume = Math.max(0, Math.min(1, voiceVolume / 100));
-    }
-  }, [voiceMasterEnabled, voiceVolume, stopTts]);
+  }, [voiceMasterEnabled]);
 
   useEffect(() => {
     try {
@@ -397,10 +219,7 @@ export const App: React.FC = () => {
     } catch {
       // ignore storage errors
     }
-    if (audioRef.current) {
-      audioRef.current.volume = voiceMasterEnabled ? Math.max(0, Math.min(1, voiceVolume / 100)) : 0;
-    }
-  }, [voiceVolume, voiceMasterEnabled]);
+  }, [voiceVolume]);
 
   // Initialize 8-bit ROTK-style BGM synthesizer & unlock on first user interaction
   useEffect(() => {
@@ -683,7 +502,8 @@ export const App: React.FC = () => {
 
   const stepSimLLM = useCallback(async (): Promise<SimulationSummary | null> => {
     const curr = simRef.current;
-    if (!curr || stepping) return null;
+    if (!curr || stepping || presenting) return null;
+    const runSimId = curr.sim_id;
     stopTts();
     setStepping(true);
     setRightPanelOpen(true);
@@ -696,9 +516,15 @@ export const App: React.FC = () => {
 
     let finalSummary: SimulationSummary | null = null;
     let streamedChronicle = '';
-    let triggeredTts = false;
+    let triggeredChronicleStep = false;
+    let stepSeq = 0;
+
+    const isSameSession = () => activeSimIdRef.current === runSimId;
+    const isVoiceSyncOn = () =>
+      voiceMasterEnabledRef.current && (ttsEnabledRef.current || secretTtsEnabledRef.current);
+
     try {
-      const resp = await fetch(`/api/sim/${curr.sim_id}/step-llm-stream`, {
+      const resp = await fetch(`/api/sim/${runSimId}/step-llm-stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ include_chronicler: true }),
@@ -712,6 +538,10 @@ export const App: React.FC = () => {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        if (!isSameSession()) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
         buffer += decoder.decode(value, { stream: true });
         const chunks = buffer.split('\n\n');
         buffer = chunks.pop() ?? '';
@@ -720,63 +550,147 @@ export const App: React.FC = () => {
           const line = chunk.split('\n').find((ln) => ln.startsWith('data: '));
           if (!line) continue;
           const ev = JSON.parse(line.slice(6));
+          if (!isSameSession()) break;
+
           if (ev.type === 'nation_start') {
             setThinkingActor({ label: `${ev.nation_name} 正在思考决策`, profile: ev.profile, model: ev.model });
           } else if (ev.type === 'nation_done' || ev.type === 'nation_error') {
-            setDecisionCards((prev) => [...prev, ev as MonarchDecisionCard]);
-            if (
+            const card = ev as MonarchDecisionCard;
+            const hasSecretVoice =
               ev.type === 'nation_done' &&
+              voiceMasterEnabledRef.current &&
               secretTtsEnabledRef.current &&
-              ev.secret_note?.to_name &&
-              ev.secret_note?.text
-            ) {
-              speakSecretNote(
-                ev.nation_id,
-                ev.nation_name,
-                ev.secret_note.to_name,
-                ev.secret_note.text,
-                false,
-              );
-            }
+              Boolean(ev.secret_note?.to_name && ev.secret_note?.text);
+
+            stepSeq += 1;
+            enqueueStep({
+              id: `nation-${runSimId}-${ev.nation_id}-${stepSeq}`,
+              kind: hasSecretVoice ? 'secret_note' : 'event',
+              label: hasSecretVoice ? `${ev.nation_name}密致${ev.secret_note.to_name}` : `${ev.nation_name}决断`,
+              text: hasSecretVoice
+                ? `${ev.nation_name}密致${ev.secret_note.to_name}：${String(ev.secret_note.text).trim()}`
+                : undefined,
+              entityId: hasSecretVoice ? ev.nation_id : undefined,
+              nationId: ev.nation_id,
+              pauseAfterMs: hasSecretVoice ? 0 : (isVoiceSyncOn() ? 180 : 0),
+              onReveal: () => {
+                if (!isSameSession()) return;
+                setDecisionCards((prev) => [...prev, card]);
+              },
+            });
           } else if (ev.type === 'live_report') {
-            setLiveReports((prev) => [...prev, { text: ev.text, major: Boolean(ev.major) }]);
+            const reportItem = { text: ev.text, major: Boolean(ev.major) };
+            stepSeq += 1;
+            enqueueStep({
+              id: `report-${runSimId}-${stepSeq}`,
+              kind: 'event',
+              label: '战报速递',
+              pauseAfterMs: isVoiceSyncOn() ? 100 : 0,
+              onReveal: () => {
+                if (!isSameSession()) return;
+                setLiveReports((prev) => [...prev, reportItem]);
+              },
+            });
           } else if (ev.type === 'quarter_settled') {
             if (ev.summary) {
-              setSim(ev.summary);
-              setViewedSnap(ev.summary.latest);
-              setLiveReports([]);
-              triggerEventScrollBanner(ev.summary);
+              const settledSummary: SimulationSummary = ev.summary;
+              stepSeq += 1;
+              enqueueStep({
+                id: `settled-${runSimId}-${stepSeq}`,
+                kind: 'event',
+                label: '季度结算',
+                pauseAfterMs: isVoiceSyncOn() ? 320 : 0,
+                onReveal: () => {
+                  if (!isSameSession()) return;
+                  setSim(settledSummary);
+                  setViewedSnap(settledSummary.latest);
+                  setLiveReports([]);
+                  triggerEventScrollBanner(settledSummary);
+                },
+              });
             }
           } else if (ev.type === 'chronicler_start') {
             setThinkingActor({ label: '史官正在撰写本季编年史', profile: ev.profile, model: ev.model });
             streamedChronicle = '';
-            setLatestChronicle('');
+            if (!(voiceMasterEnabledRef.current && ttsEnabledRef.current)) {
+              setLatestChronicle('');
+            }
           } else if (ev.type === 'chronicler_delta') {
             const delta = ev.delta || '';
             streamedChronicle += delta;
-            setLatestChronicle((prev) => prev + delta);
+            // 未开启编年史语音时保持实时流式打字机；开启语音时等待播音同帧揭晓，杜绝文字提前剧透
+            if (!(voiceMasterEnabledRef.current && ttsEnabledRef.current)) {
+              setLatestChronicle((prev) => prev + delta);
+            }
           } else if (ev.type === 'chronicler_done') {
             const finalChronicle = (ev.chronicle || streamedChronicle || '').trim();
-            if (ev.chronicle) setLatestChronicle(ev.chronicle);
-            if (finalChronicle && ttsEnabledRef.current) {
-              triggeredTts = true;
-              speakChronicle(finalChronicle, undefined, false);
+            if (finalChronicle) {
+              triggeredChronicleStep = true;
+              const speakIt = voiceMasterEnabledRef.current && ttsEnabledRef.current;
+              stepSeq += 1;
+              enqueueStep({
+                id: `chronicle-${runSimId}-${stepSeq}`,
+                kind: speakIt ? 'chronicle' : 'event',
+                label: '《沧澜编年史》',
+                text: speakIt ? finalChronicle : undefined,
+                entityId: speakIt ? 'chronicler' : undefined,
+                voiceOverride: speakIt ? ttsVoiceRef.current : undefined,
+                pauseAfterMs: 0,
+                onReveal: () => {
+                  if (!isSameSession()) return;
+                  setLatestChronicle(finalChronicle);
+                },
+              });
             }
           } else if (ev.type === 'quarter_complete') {
-            if (ev.summary) {
-              finalSummary = ev.summary;
-              setSim(ev.summary);
-              setViewedSnap(ev.summary.latest);
+            const completeSummary: SimulationSummary | null = ev.summary || null;
+            const failures = Array.isArray(ev.llm_report?.failures) ? ev.llm_report.failures : null;
+            if (completeSummary) {
+              finalSummary = completeSummary;
             }
-            if (Array.isArray(ev.llm_report?.failures)) {
-              setLlmFailures(ev.llm_report.failures);
-            }
+            stepSeq += 1;
+            enqueueStep({
+              id: `complete-${runSimId}-${stepSeq}`,
+              kind: 'event',
+              label: '季度终态同步',
+              pauseAfterMs: 0,
+              onReveal: () => {
+                if (!isSameSession()) return;
+                if (completeSummary) {
+                  setSim(completeSummary);
+                  setViewedSnap(completeSummary.latest);
+                  const winMsg = checkHegemony(completeSummary);
+                  if (winMsg) {
+                    setWinnerBanner(winMsg);
+                    setAutoRunning(false);
+                  }
+                }
+                if (failures) {
+                  setLlmFailures(failures);
+                }
+              },
+            });
           }
         }
       }
-      if (!triggeredTts && streamedChronicle.trim() && ttsEnabledRef.current) {
-        triggeredTts = true;
-        speakChronicle(streamedChronicle.trim(), undefined, false);
+
+      if (!triggeredChronicleStep && streamedChronicle.trim() && isSameSession()) {
+        const fallbackChronicle = streamedChronicle.trim();
+        const speakIt = voiceMasterEnabledRef.current && ttsEnabledRef.current;
+        stepSeq += 1;
+        enqueueStep({
+          id: `chronicle-fallback-${runSimId}-${stepSeq}`,
+          kind: speakIt ? 'chronicle' : 'event',
+          label: '《沧澜编年史》',
+          text: speakIt ? fallbackChronicle : undefined,
+          entityId: speakIt ? 'chronicler' : undefined,
+          voiceOverride: speakIt ? ttsVoiceRef.current : undefined,
+          pauseAfterMs: 0,
+          onReveal: () => {
+            if (!isSameSession()) return;
+            setLatestChronicle(fallbackChronicle);
+          },
+        });
       }
     } catch (err) {
       setAutoRunning(false);
@@ -786,15 +700,10 @@ export const App: React.FC = () => {
       setStepping(false);
     }
 
-    if (finalSummary) {
-      const winMsg = checkHegemony(finalSummary);
-      if (winMsg) {
-        setWinnerBanner(winMsg);
-        setAutoRunning(false);
-      }
-    }
-    return finalSummary;
-  }, [stepping, checkHegemony, stopTts, speakChronicle, speakSecretNote, triggerEventScrollBanner]);
+    // 规范 §2.2-5：后端流结束后先等待演出队列播完（或用户点跳过），再返回终态
+    await waitForIdle();
+    return isSameSession() ? finalSummary : null;
+  }, [stepping, presenting, checkHegemony, stopTts, enqueueStep, waitForIdle, triggerEventScrollBanner]);
 
   // Continuous auto-simulation loop: waits for chronicle TTS narration to finish before advancing next quarter
   useEffect(() => {
@@ -1392,7 +1301,7 @@ export const App: React.FC = () => {
                       className={`tts-mini-btn ${ttsBusy ? 'active' : ''}`}
                       onClick={() => {
                         if (ttsBusy) {
-                          stopTts();
+                          flushAndStop();
                         } else {
                           void speakChronicle(latestChronicle);
                         }
@@ -1668,9 +1577,10 @@ export const App: React.FC = () => {
         viewedSnap={viewedSnap}
         decisionCards={decisionCards}
         thinkingActor={thinkingActor}
+        presenting={presenting}
         activeTtsItem={activeTtsItem}
         ttsQueueCount={ttsQueueCount}
-        onStopTts={stopTts}
+        onStopTts={flushAndStop}
         onSpeakSecretNote={speakSecretNote}
       />
 
@@ -1679,6 +1589,7 @@ export const App: React.FC = () => {
         hasSim={Boolean(sim)}
         loading={loading}
         stepping={stepping}
+        presenting={presenting}
         autoRunning={autoRunning}
         ttsBusy={ttsBusy}
         currentTurn={sim?.current_turn ?? 0}
@@ -1686,10 +1597,11 @@ export const App: React.FC = () => {
         isViewingHistory={isViewingHistory}
         onToggleAuto={() => {
           setAutoRunning((v) => {
-            if (v) stopTts();
+            if (v) flushAndStop();
             return !v;
           });
         }}
+        onSkipPresentation={flushAndStop}
         onStepLLM={() => void stepSimLLM()}
         onJumpTurn={(turn) => void jumpToTurn(turn)}
         onFork={() => void forkAtViewedTurn()}
@@ -1727,11 +1639,11 @@ export const App: React.FC = () => {
         onVoiceVolumeChange={setVoiceVolume}
         onTtsEnabledChange={(checked) => {
           setTtsEnabled(checked);
-          if (!checked && activeTtsItem?.kind === 'chronicle') stopTts();
+          if (!checked && (activeTtsItem?.kind === 'chronicle' || presenting)) flushAndStop();
         }}
         onSecretTtsEnabledChange={(checked) => {
           setSecretTtsEnabled(checked);
-          if (!checked && activeTtsItem?.kind === 'secret_note') stopTts();
+          if (!checked && (activeTtsItem?.kind === 'secret_note' || presenting)) flushAndStop();
         }}
         onTtsVoiceChange={(nextVoice) => {
           setTtsVoice(nextVoice);

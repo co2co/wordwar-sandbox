@@ -9,14 +9,14 @@ from fastapi.staticfiles import StaticFiles
 mimetypes.add_type("image/webp", ".webp")
 
 from .api.cognitive_routes import router as cognitive_router
-from .api.llm_routes import router as llm_router
+from .api.llm_routes import router as llm_router, workbuddy_router
 from .api.map_routes import router as map_router
 from .api.sim_routes import router as sim_router
 from .api.tts_routes import router as tts_router
 
 app = FastAPI(
     title="沧澜域 · LLM 国战沙盘推演 API",
-    version="1.6.1",
+    version="1.8.0",
 )
 
 app.add_middleware(
@@ -38,6 +38,7 @@ async def _no_cache_index_html(request: Request, call_next):
 app.include_router(map_router)
 app.include_router(sim_router)
 app.include_router(llm_router)
+app.include_router(workbuddy_router)
 app.include_router(cognitive_router)
 app.include_router(tts_router)
 

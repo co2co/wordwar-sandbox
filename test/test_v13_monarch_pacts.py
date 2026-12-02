@@ -14,7 +14,7 @@ def test_initial_monarch_and_aging_succession():
     assert n1.monarch.generation == 1
     assert len(n1.monarch.traits) == 2
     assert all(t in MONARCH_TRAITS_CATALOG for t in n1.monarch.traits)
-    assert n1.reputation == 100
+    assert n1.reputation == 75
 
     # Different seeds should produce randomized initial traits across games
     trait_sets = {
@@ -23,8 +23,9 @@ def test_initial_monarch_and_aging_succession():
     }
     assert len(trait_sets) >= 3
 
-    # Force monarch to reach lifespan next turn
+    # Force monarch to reach lifespan next turn with altered reputation -> successor resets to 75
     old_name = n1.monarch.name
+    n1.reputation = 35
     n1.monarch.age = n1.monarch.lifespan
     snap = sess.step_one_quarter()
     n1_after = next(n for n in snap.nations if n.id == n1.id)
@@ -32,6 +33,7 @@ def test_initial_monarch_and_aging_succession():
     assert n1_after.monarch.generation == 2
     assert n1_after.monarch.name != old_name
     assert len(n1_after.monarch.traits) == 2
+    assert n1_after.reputation in (75, 77)
     assert any(ev.kind == "succession" and "【国丧易主】" in ev.text for ev in snap.events)
 
 
@@ -88,8 +90,8 @@ def test_pact_direct_betrayal_penalizes_reputation():
     }
     snap = sess.step_one_quarter(orders_override=orders, new_pacts=[pact])
     n1 = next(n for n in snap.nations if n.id == "nation_1")
-    # -25 betrayal penalty (plus optional +2 if nation_1 holds imperial_seat landmark)
-    assert n1.reputation in (75, 77)
+    # -25 betrayal penalty from initial 75 (plus optional +2 if nation_1 holds imperial_seat landmark)
+    assert n1.reputation in (50, 52)
     assert any(ev.kind == "betrayal" and "【背刺丑闻】" in ev.text for ev in snap.events)
     assert any(p.id == "p_non_agg" and p.status == "betrayed" for p in snap.pacts)
 
@@ -152,7 +154,7 @@ def test_joint_attack_fulfillment_and_slacker_betrayal():
     }
     snap2 = sess.step_one_quarter(orders_override=orders_slack, new_pacts=[pact_slack])
     n5 = next(n for n in snap2.nations if n.id == "nation_5")
-    assert n5.reputation == 82
+    assert n5.reputation in (57, 59, 61)
     assert any(ev.kind == "betrayal" and "【爽约卖友】" in ev.text for ev in snap2.events)
 
 
@@ -166,7 +168,7 @@ def test_legacy_save_backfills_monarch():
             nat.pop("reputation", None)
     loaded = SimulationSession.from_save_dict(save_dict)
     assert all(n.monarch is not None for n in loaded.latest.nations)
-    assert all(n.reputation == 100 for n in loaded.latest.nations)
+    assert all(n.reputation == 75 for n in loaded.latest.nations)
 
 
 def test_rule_ai_respects_reputation_for_alliances():
@@ -213,7 +215,7 @@ def test_pending_pact_cannot_trigger_betrayal_until_accepted():
     snap1 = sess.step_one_quarter(orders_override=orders_t1, new_pacts=[pending_pact])
     n5 = next(n for n in snap1.nations if n.id == "nation_5")
     # Must NOT be branded a betrayer because nation_5 never accepted!
-    assert n5.reputation == 100
+    assert n5.reputation in (75, 77)
     assert not any(ev.kind == "betrayal" for ev in snap1.events)
 
     # Turn 2: nation_5 explicitly accepts a pending pact -> becomes active, then betrayal applies if broken

@@ -171,7 +171,7 @@ class NationSnapshot(BaseModel):
     buildings: list[str] = Field(default_factory=list)
     gold_delta: int = 0
     food_delta: int = 0
-    reputation: int = 100
+    reputation: int = 75
     monarch: MonarchProfile | None = None
     grudges: dict[str, int] = Field(default_factory=dict)
     grudge_reasons: dict[str, list[str]] = Field(default_factory=dict)

@@ -31,6 +31,7 @@ interface DecisionFeedPanelProps {
   viewedSnap: TurnSnapshot | null;
   decisionCards: MonarchDecisionCard[];
   thinkingActor: { label: string; profile?: string; model?: string } | null;
+  presenting?: boolean;
   activeTtsItem: { kind: 'secret_note' | 'chronicle'; label: string; nationId?: string } | null;
   ttsQueueCount: number;
   onStopTts: () => void;
@@ -43,6 +44,7 @@ export const DecisionFeedPanel: React.FC<DecisionFeedPanelProps> = ({
   viewedSnap,
   decisionCards,
   thinkingActor,
+  presenting = false,
   activeTtsItem,
   ttsQueueCount,
   onStopTts,
@@ -56,21 +58,37 @@ export const DecisionFeedPanel: React.FC<DecisionFeedPanelProps> = ({
           <p className="subtitle">
             {activeTtsItem?.kind === 'secret_note'
               ? `[密信朗读] ${activeTtsItem.label}${ttsQueueCount > 0 ? ` (+${ttsQueueCount}待播)` : ''}`
-              : thinkingActor
-                ? `[推演中] ${thinkingActor.label}`
-                : decisionCards.length > 0
-                  ? `第 ${viewedSnap?.year ?? 1} 年${viewedSnap ? SEASON_CN[viewedSnap.season] : ''} · 共 ${decisionCards.length} 国决断`
-                  : '点击底栏「LLM 推演 1 季」实时观战'}
+              : activeTtsItem?.kind === 'chronicle'
+                ? `[史官播报] ${activeTtsItem.label}`
+                : thinkingActor
+                  ? `[推演中] ${thinkingActor.label}`
+                  : presenting
+                    ? `[对白演出中] 同步揭晓进度${ttsQueueCount > 0 ? ` (+${ttsQueueCount}待播)` : ''}`
+                    : decisionCards.length > 0
+                      ? `第 ${viewedSnap?.year ?? 1} 年${viewedSnap ? SEASON_CN[viewedSnap.season] : ''} · 共 ${decisionCards.length} 国决断`
+                      : '点击底栏「LLM 推演 1 季」实时观战'}
           </p>
         </div>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={onToggle}
-          title={open ? '收起决策流' : '展开决策流'}
-        >
-          {open ? '»' : '«'}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {presenting && (
+            <button
+              type="button"
+              className="tts-mini-btn active"
+              onClick={onStopTts}
+              title="跳过当前语音演出并立即刷出剩余全文"
+            >
+              跳过演出
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onToggle}
+            title={open ? '收起决策流' : '展开决策流'}
+          >
+            {open ? '»' : '«'}
+          </button>
+        </div>
       </div>
 
       {open && (
@@ -92,8 +110,15 @@ export const DecisionFeedPanel: React.FC<DecisionFeedPanelProps> = ({
             </div>
           )}
 
-          {[...decisionCards].reverse().map((c, idx) => (
-            <div key={`${c.nation_id}-${idx}`} className={`decision-card ${c.type === 'nation_error' ? 'err' : ''}`}>
+          {[...decisionCards].reverse().map((c, idx) => {
+            const isSpeakingCard =
+              activeTtsItem?.kind === 'secret_note' && activeTtsItem.nationId === c.nation_id;
+            return (
+            <div
+              key={`${c.nation_id}-${idx}`}
+              className={`decision-card ${c.type === 'nation_error' ? 'err' : ''}`}
+              style={isSpeakingCard ? { boxShadow: `0 0 0 2px ${c.color}` } : undefined}
+            >
               <div className="decision-head">
                 <PortraitBadge
                   entityId={c.nation_id}
@@ -182,7 +207,8 @@ export const DecisionFeedPanel: React.FC<DecisionFeedPanelProps> = ({
                 </div>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </aside>

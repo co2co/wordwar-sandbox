@@ -6,12 +6,14 @@ interface TimelineFooterProps {
   hasSim: boolean;
   loading: boolean;
   stepping: boolean;
+  presenting: boolean;
   autoRunning: boolean;
   ttsBusy: boolean;
   currentTurn: number;
   viewedSnap: TurnSnapshot | null;
   isViewingHistory: boolean;
   onToggleAuto: () => void;
+  onSkipPresentation: () => void;
   onStepLLM: () => void;
   onJumpTurn: (turn: number) => void;
   onFork: () => void;
@@ -21,12 +23,14 @@ export const TimelineFooter: React.FC<TimelineFooterProps> = ({
   hasSim,
   loading,
   stepping,
+  presenting,
   autoRunning,
   ttsBusy,
   currentTurn,
   viewedSnap,
   isViewingHistory,
   onToggleAuto,
+  onSkipPresentation,
   onStepLLM,
   onJumpTurn,
   onFork,
@@ -41,17 +45,27 @@ export const TimelineFooter: React.FC<TimelineFooterProps> = ({
           onClick={onToggleAuto}
           title="自动循环推进季度，每季编年史朗读结束后自动进入下一季，直到称霸或点击暂停"
         >
-          {autoRunning ? (ttsBusy && !stepping ? '暂停（朗读中）' : '暂停推演') : '自动推演'}
+          {autoRunning ? ((ttsBusy || presenting) && !stepping ? '暂停（演出中）' : '暂停推演') : '自动推演'}
         </button>
         <button
           type="button"
           className="btn-llm"
-          disabled={!hasSim || stepping || autoRunning}
+          disabled={!hasSim || stepping || presenting || autoRunning}
           onClick={onStepLLM}
           title="推进 1 个季度并自动存档"
         >
-          {stepping ? '推演中...' : 'LLM 推演 1 季'}
+          {stepping ? '推演中...' : presenting ? '对白演出中...' : 'LLM 推演 1 季'}
         </button>
+        {presenting && (
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={onSkipPresentation}
+            title="立即停止当前语音并瞬间刷出本季全部决策、编年史与地图结算"
+          >
+            跳过当前演出
+          </button>
+        )}
       </div>
 
       <span className="season-pill">

@@ -14,18 +14,32 @@ def _make_session(seed: int = 42) -> SimulationSession:
 
 
 def _find_two_prong_setup(sess: SimulationSession):
-    """Find a target province owned by another nation (or neutral) with >= 2 adjacent provinces owned by one attacker."""
+    """Find or construct a target province with >= 2 adjacent provinces owned by one attacker."""
     snap = sess.latest
-    for p in sess.map.provinces:
+    land_provs = [p for p in sess.map.provinces if p.kind == "land"]
+    for p in land_provs:
         dst_owner = snap.provinces[p.id].owner_id
         by_owner: dict[str, list[str]] = {}
         for nb in p.neighbors:
+            if nb not in snap.provinces:
+                continue
             nb_owner = snap.provinces[nb].owner_id
             if nb_owner is not None and nb_owner != dst_owner:
                 by_owner.setdefault(nb_owner, []).append(nb)
         for atk_nid, srcs in by_owner.items():
             if len(srcs) >= 2:
                 return atk_nid, srcs[:2], p.id, dst_owner
+    # With 1-province fair start, construct a two-prong setup around a neutral land province
+    atk_nid = snap.nations[0].id
+    for p in land_provs:
+        if snap.provinces[p.id].owner_id == atk_nid:
+            continue
+        land_nbs = [nb for nb in p.neighbors if nb in snap.provinces and snap.provinces[nb].owner_id is None]
+        if len(land_nbs) >= 2:
+            src1, src2 = land_nbs[0], land_nbs[1]
+            snap.provinces[src1].owner_id = atk_nid
+            snap.provinces[src2].owner_id = atk_nid
+            return atk_nid, [src1, src2], p.id, snap.provinces[p.id].owner_id
     raise AssertionError("No two-prong attack setup found on generated map")
 
 
@@ -291,7 +305,10 @@ def test_naval_attack_strictly_requires_port_to_port():
             assert sess.prov_static[tid].is_port is True, f"Non-port {tid} returned as naval target from {port.id}"
 
     # 2. Combat phase must reject a forced naval attack onto a non-port province
-    src_port = next(p for p in ports if snap.provinces[p.id].owner_id is not None)
+    src_port = next((p for p in ports if snap.provinces[p.id].owner_id is not None), None)
+    if src_port is None:
+        src_port = ports[0]
+        snap.provinces[src_port.id].owner_id = snap.nations[0].id
     atk_nid = snap.provinces[src_port.id].owner_id
     assert atk_nid is not None
     non_port_enemy = next(

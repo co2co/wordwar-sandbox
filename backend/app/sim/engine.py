@@ -122,7 +122,7 @@ class SimulationSession:
                 is_alive=True,
                 last_policy="farm",
                 last_edict="刚开局，先稳住地盘观察周边动静。",
-                reputation=100,
+                reputation=75,
                 monarch=create_initial_monarch(n.id, map_graph.seed),
             )
             for n in map_graph.nations
@@ -900,6 +900,7 @@ class SimulationSession:
                     old_m = n.monarch
                     new_m = create_successor_monarch(n.id, old_m, rng)
                     n.monarch = new_m
+                    n.reputation = 75
                     succession_nations.add(n.id)
                     for pid in owned:
                         provs[pid].control = max(25, provs[pid].control - 5)
@@ -1003,7 +1004,7 @@ class SimulationSession:
             if dead_slot is not None:
                 splinter = dead_slot
                 splinter.is_alive = True
-                splinter.reputation = 90
+                splinter.reputation = 75
                 splinter.laws = []
                 splinter.buildings = []
                 splinter.monarch = create_successor_monarch(splinter.id, splinter.monarch, rng)
@@ -1032,7 +1033,7 @@ class SimulationSession:
                     is_alive=True,
                     last_policy="recruit",
                     last_edict=f"不满{n.name}暴政，举兵割据自立！",
-                    reputation=85,
+                    reputation=75,
                     monarch=create_successor_monarch(rid, None, rng),
                 )
                 nations.append(splinter)

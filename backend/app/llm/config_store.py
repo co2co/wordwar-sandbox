@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any
 
 MASK_PLACEHOLDER = "••••••••"
@@ -19,9 +20,12 @@ DEFAULT_PROFILE: dict[str, Any] = {
     "max_tokens": 2048,
     "think": "auto",  # auto | on | off
     "timeout": 90.0,
+    "retries": 1,
+    "fallback_profiles": [],
 }
 
 _STORE_LOCK = threading.RLock()
+_ATOMIC_REPLACE_DELAYS = (0.02, 0.05, 0.1, 0.18, 0.3, 0.45)
 
 
 def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
@@ -49,6 +53,17 @@ def _normalize_think(val: Any, allow_none: bool = False) -> str | None:
     return None if allow_none else "auto"
 
 
+def _normalize_fallback_profiles(val: Any) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    out: list[str] = []
+    for item in val:
+        s = str(item or "").strip()
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
 def normalize_profile(raw: dict[str, Any], existing_api_key: str | None = None) -> dict[str, Any]:
     api_key_raw = str(raw.get("api_key", "")).strip()
     if api_key_raw == MASK_PLACEHOLDER and existing_api_key is not None:
@@ -64,6 +79,8 @@ def normalize_profile(raw: dict[str, Any], existing_api_key: str | None = None) 
         "max_tokens": _clamp_int(raw.get("max_tokens"), 1, 131072, DEFAULT_PROFILE["max_tokens"]),
         "think": _normalize_think(raw.get("think"), allow_none=False) or "auto",
         "timeout": _clamp_float(raw.get("timeout"), 5.0, 600.0, DEFAULT_PROFILE["timeout"]),
+        "retries": _clamp_int(raw.get("retries"), 0, 5, DEFAULT_PROFILE["retries"]),
+        "fallback_profiles": _normalize_fallback_profiles(raw.get("fallback_profiles")),
     }
 
 
@@ -72,15 +89,19 @@ def normalize_binding(raw: dict[str, Any] | None, main_profile: str) -> dict[str
         return {
             "same_llm": True,
             "profile": main_profile,
+            "model": None,
             "temperature": None,
             "max_tokens": None,
             "think": None,
         }
     temp_raw = raw.get("temperature")
     max_tok_raw = raw.get("max_tokens")
+    model_raw = raw.get("model")
+    model_clean = str(model_raw).strip() if isinstance(model_raw, str) and model_raw.strip() else None
     return {
         "same_llm": bool(raw.get("same_llm", True)),
         "profile": str(raw.get("profile") or main_profile).strip(),
+        "model": model_clean,
         "temperature": None if (temp_raw is None or temp_raw == "") else _clamp_float(temp_raw, 0.0, 2.0, 0.7),
         "max_tokens": None if (max_tok_raw is None or max_tok_raw == "") else _clamp_int(max_tok_raw, 1, 131072, 2048),
         "think": _normalize_think(raw.get("think"), allow_none=True),
@@ -168,11 +189,27 @@ def load_store(config_path: Path | None = None) -> dict[str, Any]:
 def save_store(store: dict[str, Any], config_path: Path | None = None) -> dict[str, Any]:
     path = _resolve_path(config_path)
     normalized = _migrate_if_needed(store)
+    serialized = json.dumps(normalized, ensure_ascii=False, indent=2) + "\n"
     with _STORE_LOCK:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(normalized, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        tmp.write_text(serialized, encoding="utf-8")
+        last_exc: OSError | None = None
+        for delay in (0.0, *_ATOMIC_REPLACE_DELAYS):
+            if delay > 0:
+                time.sleep(delay)
+            try:
+                os.replace(tmp, path)
+                last_exc = None
+                break
+            except OSError as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+        # 回读校验，确保 Windows 写入未静默丢失
+        verified = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(verified, dict) or verified.get("main_profile") != normalized["main_profile"]:
+            raise IOError("配置写入后回读校验不一致")
     return normalized
 
 
@@ -306,6 +343,10 @@ def resolve_entity_config(
 
     effective = copy.deepcopy(profiles[target_profile])
     has_override = False
+    model_override = binding.get("model")
+    if isinstance(model_override, str) and model_override.strip():
+        effective["model"] = model_override.strip()
+        has_override = True
     for key in ("temperature", "max_tokens", "think"):
         val = binding.get(key)
         if val is not None and val != "":
@@ -319,10 +360,12 @@ def resolve_entity_config(
         "main_profile": main_name,
         "inherited": same_llm,
         "model": effective.get("model", ""),
+        "model_override": model_override,
         "base_url": effective.get("base_url", ""),
         "temperature": effective.get("temperature"),
         "max_tokens": effective.get("max_tokens"),
         "think": effective.get("think", "auto"),
+        "fallback_profiles": list(effective.get("fallback_profiles") or []),
         "has_param_override": has_override,
     }
     return effective, meta

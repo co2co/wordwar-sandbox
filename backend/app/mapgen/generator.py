@@ -1170,7 +1170,7 @@ def _generate_single_attempt(
         (0.14, 0.32, "mainland"),    # Western Regions (西域大漠)
     ]
     slot_indices = [int(i) for i in rng.permutation(len(region_slots))]
-    tier_target_size = {"strong": 6, "medium": 5, "weak": 3}
+    tier_target_size = {"strong": 1, "medium": 1, "weak": 1}
 
     selected_presets = NATION_PRESETS[:nation_count]
     used_provs: set[str] = set()
@@ -1181,7 +1181,7 @@ def _generate_single_attempt(
         # Add organic per-seed jitter so even the same region spawns different capitals
         ax = min(0.95, max(0.05, base_ax + float(rng.uniform(-0.045, 0.045))))
         ay = min(0.92, max(0.08, base_ay + float(rng.uniform(-0.045, 0.045))))
-        target_size = tier_target_size.get(preset["tier"], 4)
+        target_size = tier_target_size.get(preset["tier"], 1)
 
         pool = main_island_provs if (reg_pref == "main_island" and main_island_provs) else mainland_provs
         avail = [p for p in pool if p.id not in used_provs]
